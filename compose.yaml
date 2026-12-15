@@ -29,7 +29,7 @@ services:
       N8N_BLOCK_ENV_ACCESS_IN_NODE: 'true'
     ports: ['127.0.0.1:5678:5678']
     volumes: [n8n_data:/home/node/.n8n, './workflows:/workflows:ro']
-    networks: [private]
+    networks: [private, localhost_access]
     restart: unless-stopped
   core:
     build: ./core
@@ -44,11 +44,13 @@ services:
     build: ./ui
     ports: ['127.0.0.1:3000:8080']
     depends_on: [core]
-    networks: [private]
+    networks: [private, localhost_access]
     restart: unless-stopped
 networks:
   private:
     internal: true
+  localhost_access:
+    driver: bridge
 volumes:
   db_data:
   n8n_data:
