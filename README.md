@@ -4,7 +4,7 @@ A four-container development preview: static dashboard, FastAPI core, PostgreSQL
 
 ## Windows setup
 1. Install/start Docker Desktop with WSL 2 and Linux containers: https://docs.docker.com/desktop/setup/install/windows-install/
-2. Extract this folder, open PowerShell in it, and run `powershell -NoProfile -ExecutionPolicy Bypass -File .\start.ps1`. This applies only to the launched process. The script generates random local secrets once and starts Compose.
+2. Clone this private repository (or download and extract its ZIP), open PowerShell in it, and run `powershell -NoProfile -ExecutionPolicy Bypass -File .\start.ps1`. This applies only to the launched process. The script generates random local secrets once and starts Compose.
 3. Open http://localhost:5678 and create your local n8n owner account. Import `workflows/brainstorm.json` using the editor's Import from File action. Save and publish the workflow (activate on older versions). This is a one-time manual step. The production webhook must be `/webhook/nexus-brainstorm`.
 4. Open http://localhost:3000. Select Get started, review provider connection status, continue to the workspace, and create a workspace of your choice. Enter an objective and click Run simulation. Expect three static agent perspectives, consensus and 0 provider calls. Refresh to verify history persists. Add a shared-memory note or workspace.
 

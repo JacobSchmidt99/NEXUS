@@ -1,0 +1,53 @@
+{
+  "name": "NEXUS - Simulated Brainstorm",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "nexus-brainstorm",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "f8f09f1b-4172-4199-892e-11763bf16988",
+      "name": "Brainstorm Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "102f8369-c815-40a3-95ad-28debe471b8b"
+    },
+    {
+      "parameters": {
+        "jsCode": "const b=$input.first().json.body; if(b.mode !== 'simulation') throw new Error('Live mode disabled'); const templates={ChatGPT:'Define the user goal, acceptance criteria, and smallest useful deliverable.',Claude:'Design modular components, identify dependencies, and plan deterministic tests.',Grok:'Validate assumptions, compare alternatives, and identify external constraints.'}; if(!Array.isArray(b.agents)||b.agents.some(a=>!Object.hasOwn(templates,a))) throw new Error('Invalid agents'); return [{json:{mode:'simulation',responses:b.agents.map(agent=>({agent,text:templates[agent]})),consensus:'Record the objective, validate blockers, and agree on a small testable milestone. These are static templates; no AI provider was contacted.'}}];"
+      },
+      "id": "5b19fd54-22c4-498b-8403-547d3e8dbc37",
+      "name": "Simulated Agents",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        260,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Brainstorm Webhook": {
+      "main": [
+        [
+          {
+            "node": "Simulated Agents",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {}
+}

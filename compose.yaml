@@ -1,0 +1,54 @@
+name: nexus
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: nexus
+      POSTGRES_USER: nexus
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Run start.ps1 first}
+    volumes: [db_data:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U nexus -d nexus']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [private]
+    restart: unless-stopped
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:${N8N_VERSION:-2}
+    environment:
+      N8N_ENCRYPTION_KEY: ${N8N_KEY:?Run start.ps1 first}
+      N8N_DIAGNOSTICS_ENABLED: 'false'
+      N8N_VERSION_NOTIFICATIONS_ENABLED: 'false'
+      N8N_TEMPLATES_ENABLED: 'false'
+      N8N_SECURE_COOKIE: 'false'
+      N8N_HOST: localhost
+      WEBHOOK_URL: http://localhost:5678/
+      EXECUTIONS_DATA_PRUNE: 'true'
+      EXECUTIONS_DATA_MAX_AGE: '72'
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: 'true'
+    ports: ['127.0.0.1:5678:5678']
+    volumes: [n8n_data:/home/node/.n8n, './workflows:/workflows:ro']
+    networks: [private]
+    restart: unless-stopped
+  core:
+    build: ./core
+    environment:
+      DB_PASSWORD: ${DB_PASSWORD}
+      WORKFLOW_URL: http://n8n:5678/webhook/nexus-brainstorm
+    depends_on:
+      db: {condition: service_healthy}
+    networks: [private]
+    restart: unless-stopped
+  ui:
+    build: ./ui
+    ports: ['127.0.0.1:3000:8080']
+    depends_on: [core]
+    networks: [private]
+    restart: unless-stopped
+networks:
+  private:
+    internal: true
+volumes:
+  db_data:
+  n8n_data:
