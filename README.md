@@ -23,3 +23,23 @@ Next: authentication, workspace boundaries, durable task queue, audit events, st
 
 ## v0.1.1 visual pilot
 The hub features a procedural animated white star, approximately 30 FPS, with a pause control and reduced-motion support. Animation stops when hidden. No sample projects are seeded on a fresh database. Existing databases are preserved (including any previously seeded sample project). The connections screen is informational, not a live sign-in. No local models, live provider calls, or API credentials are required. The n8n workflow import remains manual.
+
+## v0.2.0-dev — manual agent handoffs (development branch)
+
+This preview retains the v0.1.1 Docker setup, simulation workflow, existing workspaces and notes. It adds an Agent handoffs panel. Choose ChatGPT, Claude or Grok as a label, set a role and objective, and optionally include recent owner-saved notes from the selected project. Prepare the prompt, review its snapshot, copy it to your own AI app, and paste the reply back. NEXUS never automatically contacts a provider or authenticates to its account. Responses are user-imported, not independently verified, and excluded from future prompt packs unless the user explicitly reviews and saves an excerpt as a memory note.
+
+The API records the prompt, provider label, role, objective, imported response and timestamps in a new `handoffs` table on startup. It does not change existing tables or delete data. Manual handoffs work independently of the n8n workflow; simulation continues using n8n.
+
+API browser guard: host must be localhost:3000 or 127.0.0.1:3000; POSTs require the matching Origin and an X-Nexus-Client marker. This is a defense against browser cross-origin and DNS rebinding abuse, not user authentication. The n8n admin surface, local processes and any automated provider dispatch require further security work. Keep the stack private. Manual use consumes the provider's ordinary account allowance and is subject to provider billing settings outside NEXUS; NEXUS itself makes no external AI calls in this preview.
+
+### Upgrade and test
+Use the existing installation folder to retain its .env and Compose volumes. Back up important data and the old source first. Overlay the branch's source files (but do not replace .env or delete volumes), then run `powershell -NoProfile -ExecutionPolicy Bypass -File .\start.ps1`. Refresh http://localhost:3000. No additional provider setup or n8n reimport is needed if the existing workflow is published.
+
+- Check existing project, note and simulation history.
+- Create a handoff without notes, inspect prompt, copy and paste a real or dummy response, save and refresh.
+- Review the response as a note; save it explicitly. Create a new handoff with notes checked and verify the note is included; check that it is omitted when unchecked. Switch projects and verify context never crosses projects.
+- Restart with `docker compose down` and `docker compose up -d`, then confirm the handoffs remain.
+- Verify the simulated brainstorm still runs and reports zero provider calls.
+- Test the loopback guard (POST without the custom header, mismatched Origin) and verify the legitimate UI still works.
+
+Local checks before draft PR: Python syntax, 13 policy/prompt/host-guard unit tests and JS syntax. Docker, real database and browser runtime checks are pending on Windows. Standalone desktop shell and provider MCP integrations are later milestones; no external providers were invoked in developing this feature.

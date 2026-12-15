@@ -5,9 +5,11 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 import httpx
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from policy import authorize
+from handoff import make_prompt, permit_request
 
 
 def db():
@@ -20,9 +22,28 @@ async def lifespan(app):
         c.execute('CREATE TABLE IF NOT EXISTS projects (id uuid PRIMARY KEY, name text NOT NULL, created_at timestamptz DEFAULT now())')
         c.execute('CREATE TABLE IF NOT EXISTS sessions (id uuid PRIMARY KEY, project_id uuid REFERENCES projects(id), objective text NOT NULL, result jsonb NOT NULL, created_at timestamptz DEFAULT now())')
         c.execute('CREATE TABLE IF NOT EXISTS notes (id uuid PRIMARY KEY, project_id uuid REFERENCES projects(id), body text NOT NULL, created_at timestamptz DEFAULT now())')
+        c.execute("""CREATE TABLE IF NOT EXISTS handoffs (id uuid PRIMARY KEY, project_id uuid NOT NULL REFERENCES projects(id), provider text NOT NULL, role text NOT NULL, objective text NOT NULL, prompt text NOT NULL, response text, created_at timestamptz NOT NULL DEFAULT now(), completed_at timestamptz)""")
     yield
 
 app = FastAPI(title='NEXUS Core', lifespan=lifespan)
+@app.middleware('http')
+async def local_browser_guard(request: Request, call_next):
+    if request.url.path.startswith('/api/') and not permit_request(
+        request.method, request.headers.get('host'), request.headers.get('origin'),
+        request.headers.get('x-nexus-client')
+    ):
+        return JSONResponse({'detail': 'Untrusted local request.'}, status_code=403)
+    return await call_next(request)
+
+class Handoff(BaseModel):
+    provider: str
+    role: str = Field(min_length=1, max_length=120)
+    objective: str = Field(min_length=1, max_length=4000)
+    include_notes: bool = False
+
+class HandoffResponse(BaseModel):
+    text: str = Field(min_length=1, max_length=12000)
+
 class Project(BaseModel):
     name: str = Field(min_length=1,max_length=120)
 class Note(BaseModel):
@@ -80,3 +101,48 @@ async def brainstorm(b: Brainstorm):
     result['policy']=policy
     with db() as c:
         return c.execute('INSERT INTO sessions(id,project_id,objective,result) VALUES (%s,%s,%s,%s) RETURNING *',(uuid4(),key,b.objective,Jsonb(result))).fetchone()
+
+@app.get('/api/projects/{project_id}/handoffs')
+def handoffs(project_id: str):
+    with db() as c:
+        key = project_exists(c, project_id)
+        return c.execute('SELECT * FROM handoffs WHERE project_id=%s ORDER BY created_at DESC,id DESC LIMIT 100', (key,)).fetchall()
+
+@app.post('/api/projects/{project_id}/handoffs', status_code=201)
+def create_handoff(project_id: str, h: Handoff):
+    with db() as c:
+        key = project_exists(c, project_id)
+        notes = []
+        if h.include_notes:
+            notes = [n['body'] for n in c.execute(
+                'SELECT body FROM notes WHERE project_id=%s ORDER BY created_at DESC,id DESC LIMIT 20', (key,)
+            ).fetchall()]
+        try:
+            prompt = make_prompt(h.provider, h.role, h.objective, notes)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        return c.execute(
+            'INSERT INTO handoffs(id,project_id,provider,role,objective,prompt) VALUES (%s,%s,%s,%s,%s,%s) RETURNING *',
+            (uuid4(),key,h.provider,h.role.strip(),h.objective.strip(),prompt)
+        ).fetchone()
+
+@app.post('/api/projects/{project_id}/handoffs/{handoff_id}/response')
+def complete_handoff(project_id: str, handoff_id: str, response: HandoffResponse):
+    from uuid import UUID
+    try:
+        handoff_key = UUID(handoff_id)
+    except ValueError:
+        raise HTTPException(400, 'Invalid handoff ID')
+    if not response.text.strip():
+        raise HTTPException(400, 'Response is empty')
+    with db() as c:
+        key = project_exists(c, project_id)
+        row = c.execute(
+            'UPDATE handoffs SET response=%s,completed_at=now() WHERE id=%s AND project_id=%s AND response IS NULL RETURNING *',
+            (response.text.strip(),handoff_key,key)
+        ).fetchone()
+        if row:
+            return row
+        if c.execute('SELECT 1 FROM handoffs WHERE id=%s AND project_id=%s', (handoff_key,key)).fetchone():
+            raise HTTPException(409, 'This handoff already has a saved response.')
+        raise HTTPException(404, 'Handoff not found')
