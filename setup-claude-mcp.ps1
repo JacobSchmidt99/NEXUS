@@ -1,4 +1,4 @@
-param([switch]$AllowProposals)
+param([switch]$AllowProposals, [switch]$AllowTasks)
 $ErrorActionPreference = 'Stop'
 # Outputs a config entry only. Does not change Claude settings or contact a provider.
 $docker = (Get-Command docker.exe -ErrorAction Stop).Source
@@ -13,6 +13,10 @@ $serverArgs = @('exec','-i','-e',"NEXUS_MCP_PROJECT_ID=$id")
 if ($AllowProposals) {
     $serverArgs += @('-e','NEXUS_MCP_ALLOW_PROPOSALS=1')
     Write-Host 'Proposal submission is enabled; Claude cannot approve notes.'
+}
+if ($AllowTasks) {
+    $serverArgs += @('-e','NEXUS_MCP_ALLOW_TASKS=1')
+    Write-Host 'Task retrieval, claim and submission enabled; only the owner can accept results.'
 }
 $serverArgs += @('nexus-core-1','/opt/nexus-mcp/bin/python','/app/mcp_server.py')
 $config = @{mcpServers=@{NEXUS=@{command=$docker;args=$serverArgs}}} | ConvertTo-Json -Depth 8

@@ -2,3 +2,5 @@
 .handoff-fields{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}.handoff-fields label{display:grid;gap:5px}select{font:inherit;color:var(--text);background:#090b11;border:1px solid var(--line);border-radius:7px;padding:10px;min-width:0}.inline-check{display:flex;align-items:center;gap:8px}.handoff-actions{display:flex;align-items:center;gap:12px;margin:8px 0 16px}.provider-link{color:var(--accent);font-size:12px;text-underline-offset:3px}#handoffs summary{cursor:pointer;font-weight:600}#handoffs textarea[readonly]{color:#c6cad6;min-height:160px}#handoff-status:empty{display:none}@media(max-width:520px){.handoff-fields{grid-template-columns:1fr}}
 
 .proposal-heading{display:flex;align-items:center;justify-content:space-between;gap:12px}.proposal-heading h2{margin:0}#proposal-status:empty{display:none}
+
+#task-status:empty{display:none}#tasks details summary{cursor:pointer;font-weight:600}

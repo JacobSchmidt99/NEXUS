@@ -65,5 +65,24 @@ if os.environ.get("NEXUS_MCP_ALLOW_PROPOSALS") == "1":
         """Submit one proposed memory for owner review. Never changes approved memory or existing notes."""
         return submit_proposal(text)
 
+# Task access is separately opt-in; no automatic provider calls.
+if os.environ.get("NEXUS_MCP_ALLOW_TASKS") == "1":
+    import mcp_tasks
+
+    @server.tool(annotations=READ_ONLY)
+    def list_assigned_tasks() -> dict:
+        """List queued and claimed Claude tasks in the owner-selected workspace."""
+        return mcp_tasks.list_assigned(SCOPE)
+
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False))
+    def claim_task(task_id: str) -> dict:
+        """Claim one owner-assigned task and retrieve its objective. Reclaiming the same active task is safe."""
+        return mcp_tasks.claim(SCOPE,task_id)
+
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False))
+    def submit_task_result(task_id: str, text: str) -> dict:
+        """Submit a claimed task result for owner review. Does not approve the result or modify shared memory."""
+        return mcp_tasks.submit(SCOPE,task_id,text)
+
 if __name__ == "__main__":
     server.run(transport="stdio")

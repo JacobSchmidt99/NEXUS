@@ -6,8 +6,8 @@ function message(t){$('message').textContent=t}function notice(t){$('notice').te
 function show(id){for(const p of ['hub','setup','workspace'])$(p).hidden=p!==id; if(id==='hub')resizeCore();}
 for(const name of names){const a=el('div','','agent'),l=el('label',''),c=document.createElement('input');c.type='checkbox';c.checked=true;c.value=name;l.append(c,el('b',name));a.append(l,el('small','Simulated · disconnected'));$('agents').append(a);for(const id of ['hub-agents','connections']){const card=el('div','','agent'),info=el('div','');info.append(el('b',name),el('small','Not connected'));if(id==='hub-agents')card.append(el('span','','dot'),info);else{card.append(info,el('small','Live integration planned'))}$(id).append(card)}}
 $('home').onclick=()=>show('hub');$('begin').onclick=()=>show(projects.length?'workspace':'setup');$('continue').onclick=()=>show('workspace');$('back').onclick=()=>show('hub');$('integrations').onclick=()=>show('setup');$('new-project').onclick=()=> $('project-name').focus();
-async function loadProjects(){projects=await api('/projects');if(!projects.some(p=>p.id===current))current=projects[0]?.id??null;renderProjects();await history();await loadHandoffs();await loadProposals()}
-function renderProjects(){$('projects').replaceChildren();if(!projects.length)$('projects').append(el('small','No workspaces yet'));for(const p of projects){const b=el('button',p.name,'project'+(p.id===current?' selected':''));b.onclick=async()=>{current=p.id;renderProjects();$('result').replaceChildren();$('handoffs').replaceChildren();$('proposals').replaceChildren();$('proposal-status').textContent='';$('handoff-status').textContent='';$('handoff-objective').value='';$('handoff-notes').checked=false;message('');try{await history();await loadHandoffs();await loadProposals()}catch(e){notice(e.message)}};$('projects').append(b)}$('title').textContent=projects.find(p=>p.id===current)?.name||'Your workspace';$('empty').hidden=!!current;$('project-content').hidden=!current;$('counts').textContent=`${projects.length} workspace${projects.length===1?'':'s'} · 0 connected agents · $0 automated AI spend`;$('begin').firstChild.textContent=projects.length?'Open workspace ':'Get started '}
+async function loadProjects(){projects=await api('/projects');if(!projects.some(p=>p.id===current))current=projects[0]?.id??null;renderProjects();await history();await loadHandoffs();await loadProposals();await loadTasks()}
+function renderProjects(){$('projects').replaceChildren();if(!projects.length)$('projects').append(el('small','No workspaces yet'));for(const p of projects){const b=el('button',p.name,'project'+(p.id===current?' selected':''));b.onclick=async()=>{current=p.id;renderProjects();$('result').replaceChildren();$('handoffs').replaceChildren();$('proposals').replaceChildren();$('tasks').replaceChildren();$('task-status').textContent='';$('task-title').value='';$('task-objective').value='';$('proposal-status').textContent='';$('handoff-status').textContent='';$('handoff-objective').value='';$('handoff-notes').checked=false;message('');try{await history();await loadHandoffs();await loadProposals();await loadTasks()}catch(e){notice(e.message)}};$('projects').append(b)}$('title').textContent=projects.find(p=>p.id===current)?.name||'Your workspace';$('empty').hidden=!!current;$('project-content').hidden=!current;$('counts').textContent=`${projects.length} workspace${projects.length===1?'':'s'} · 0 connected agents · $0 automated AI spend`;$('begin').firstChild.textContent=projects.length?'Open workspace ':'Get started '}
 async function history(){$('notes').replaceChildren();$('history').replaceChildren();if(!current)return;const id=current,d=await api('/projects/'+id+'/history');if(id!==current)return;$('notes').replaceChildren();$('history').replaceChildren();for(const n of d.notes)entry($('notes'),new Date(n.created_at).toLocaleString(),n.body);for(const s of d.sessions){const details=document.createElement('details');details.className='entry';details.append(el('summary',s.objective));for(const a of s.result.responses)entry(details,a.agent,a.text);entry(details,'Consensus',s.result.consensus);$('history').append(details)}if(!d.notes.length)$('notes').append(el('small','No saved memories yet.'));if(!d.sessions.length)$('history').append(el('small','No sessions yet.'))}
 $('project-form').onsubmit=async e=>{e.preventDefault();if(!ready)return;try{notice('');const p=await api('/projects',{name:$('project-name').value});current=p.id;$('project-name').value='';$('result').replaceChildren();message('');await loadProjects()}catch(e){notice(e.message)}};
 $('note-form').onsubmit=async e=>{e.preventDefault();if(!current)return;try{notice('');await api('/projects/'+current+'/notes',{body:$('note').value});$('note').value='';await history()}catch(e){notice(e.message)}};
@@ -84,6 +84,47 @@ async function loadProposals(){
   }
 }
 $('refresh-proposals').onclick=async()=>{try{$('proposal-status').textContent='';await loadProposals()}catch(err){$('proposal-status').textContent=err.message}};
+// Assigned tasks are retrieved by the opt-in native MCP client, never dispatched here.
+let taskBusy=false;
+async function loadTasks(){
+  const id=current;if(!id){$('tasks').replaceChildren();return}
+  const rows=await api('/projects/'+id+'/tasks');if(id!==current)return;
+  const root=$('tasks');root.replaceChildren();
+  if(!rows.length)root.append(el('small','No tasks yet.'));
+  for(const task of rows){
+    const card=el('div','','entry');
+    const heading=el('div','','proposal-heading');heading.append(el('strong',task.title),el('small',task.status.toUpperCase()));
+    card.append(heading,el('small','Assigned to '+task.assignee),el('div',task.objective));
+    for(const sub of task.submissions){
+      const details=document.createElement('details');details.open=sub.status==='pending';details.className='entry';
+      details.append(el('summary','Result · '+sub.status),el('small',sub.source+' · '+new Date(sub.created_at).toLocaleString()),el('div',sub.body));card.append(details);
+      if(sub.status==='pending'&&task.status==='submitted'){
+        const actions=el('div','','handoff-actions'),accept=el('button','Accept result'),sendBack=el('button','Return to queue','quiet');
+        accept.type=sendBack.type='button';
+        async function review(decision){
+          if(id!==current||accept.disabled)return;
+          if(!window.confirm(decision==='accept'?'Accept the result and finish this task?':'Return this task to Claude for another attempt?'))return;
+          accept.disabled=sendBack.disabled=true;
+          try{await api('/projects/'+id+'/tasks/'+task.id+'/review',{decision,submission_id:sub.id});
+          if(id===current){$('task-status').textContent=decision==='accept'?'Task accepted.':'Task returned to queue.';await loadTasks()}}
+          catch(err){if(id===current)$('task-status').textContent=err.message}
+          finally{accept.disabled=sendBack.disabled=false}
+        }
+        accept.onclick=()=>review('accept');sendBack.onclick=()=>review('return');actions.append(accept,sendBack);card.append(actions);
+      }
+    }
+    root.append(card);
+  }
+}
+$('task-form').onsubmit=async e=>{
+  e.preventDefault();if(!current||taskBusy)return;const id=current;
+  taskBusy=true;$('task-create').disabled=true;
+  try{await api('/projects/'+id+'/tasks',{title:$('task-title').value,objective:$('task-objective').value,assignee:'Claude'});
+  if(id===current){$('task-title').value='';$('task-objective').value='';$('task-status').textContent='Task queued for Claude.';await loadTasks()}}
+  catch(err){if(id===current)$('task-status').textContent=err.message}
+  finally{taskBusy=false;$('task-create').disabled=false}
+};
+$('refresh-tasks').onclick=async()=>{try{$('task-status').textContent='';await loadTasks()}catch(err){$('task-status').textContent=err.message}};
 // Procedural star: no downloaded assets, model inference, or graphics framework.
 const canvas=$('core'),ctx=canvas.getContext('2d');let w=0,h=0,t=0,last=0,frame=0;const preference=matchMedia('(prefers-reduced-motion: reduce)');let paused=preference.matches;try{const saved=localStorage.getItem('nexus-motion');if(saved!==null)paused=saved==='paused'}catch{};
 const stars=Array.from({length:130},(_,i)=>({x:((i*137.508)%997)/997,y:((i*73.71)%991)/991,r:.3+(i%7)*.13,a:.12+(i%6)*.065}));const strands=Array.from({length:42},(_,i)=>({a:i*2.399,phase:i*.47,alpha:.12+(i%7)*.035,tilt:.45+(i%9)*.05}));

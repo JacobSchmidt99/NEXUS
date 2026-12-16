@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from policy import authorize
 from handoff import make_prompt, permit_request
 from proposals import review_decision, approved_note
+from task_policy import task_fields, task_key, reviewed_status, MAX_OPEN_TASKS
 
 
 def db():
@@ -32,6 +33,20 @@ async def lifespan(app):
             note_id uuid REFERENCES notes(id)
         )""")
         c.execute("CREATE INDEX IF NOT EXISTS memory_proposals_project_status_idx ON memory_proposals(project_id,status,created_at)")
+        c.execute("""CREATE TABLE IF NOT EXISTS tasks (
+          id uuid PRIMARY KEY, project_id uuid NOT NULL REFERENCES projects(id),
+          title text NOT NULL, objective text NOT NULL, assignee text NOT NULL,
+          status text NOT NULL DEFAULT 'queued' CHECK (status IN ('queued','claimed','submitted','accepted')),
+          created_at timestamptz NOT NULL DEFAULT now(), claimed_at timestamptz, updated_at timestamptz NOT NULL DEFAULT now()
+        )""")
+        c.execute("""CREATE TABLE IF NOT EXISTS task_submissions (
+          id uuid PRIMARY KEY, task_id uuid NOT NULL REFERENCES tasks(id),
+          body text NOT NULL, source text NOT NULL,
+          status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','accepted','returned')),
+          created_at timestamptz NOT NULL DEFAULT now(), reviewed_at timestamptz
+        )""")
+        c.execute("CREATE INDEX IF NOT EXISTS tasks_project_status_idx ON tasks(project_id,status,created_at)")
+        c.execute("CREATE UNIQUE INDEX IF NOT EXISTS task_one_pending_submission_idx ON task_submissions(task_id) WHERE status='pending'")
     yield
 
 app = FastAPI(title='NEXUS Core', lifespan=lifespan)
@@ -43,6 +58,15 @@ async def local_browser_guard(request: Request, call_next):
     ):
         return JSONResponse({'detail': 'Untrusted local request.'}, status_code=403)
     return await call_next(request)
+
+class TaskCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
+    objective: str = Field(min_length=1, max_length=3000)
+    assignee: str = 'Claude'
+
+class TaskReview(BaseModel):
+    decision: str
+    submission_id: str
 
 class ProposalReview(BaseModel):
     decision: str
@@ -195,3 +219,50 @@ def review_proposal(project_id: str, proposal_id: str, review: ProposalReview):
             "UPDATE memory_proposals SET status=%s,reviewed_at=now(),note_id=%s WHERE id=%s AND project_id=%s RETURNING *",
             (status,note_id,pid,key)
         ).fetchone()
+
+@app.get('/api/projects/{project_id}/tasks')
+def list_tasks(project_id: str):
+    with db() as c:
+        key = project_exists(c, project_id)
+        rows = c.execute("SELECT * FROM tasks WHERE project_id=%s ORDER BY (status='accepted'),created_at DESC,id DESC LIMIT 100", (key,)).fetchall()
+        for row in rows:
+            row['submissions'] = c.execute("SELECT * FROM task_submissions WHERE task_id=%s ORDER BY created_at DESC,id DESC LIMIT 5", (row['id'],)).fetchall()
+        return rows
+
+@app.post('/api/projects/{project_id}/tasks', status_code=201)
+def create_task(project_id: str, task: TaskCreate):
+    try:
+        title,objective,assignee = task_fields(task.title,task.objective,task.assignee)
+    except ValueError as e:
+        raise HTTPException(400,str(e))
+    with db() as c:
+        key = project_exists(c, project_id)
+        c.execute("SELECT id FROM projects WHERE id=%s FOR UPDATE", (key,))
+        n = c.execute("SELECT count(*) AS n FROM tasks WHERE project_id=%s AND status<>'accepted'", (key,)).fetchone()['n']
+        if n >= MAX_OPEN_TASKS:
+            raise HTTPException(409,"Open task limit reached.")
+        return c.execute("INSERT INTO tasks(id,project_id,title,objective,assignee) VALUES (%s,%s,%s,%s,%s) RETURNING *",
+                         (uuid4(),key,title,objective,assignee)).fetchone()
+
+@app.post('/api/projects/{project_id}/tasks/{task_id}/review')
+def review_task(project_id: str, task_id: str, review: TaskReview):
+    try:
+        task_id = task_key(task_id)
+        submission_id = task_key(review.submission_id)
+        status = reviewed_status(review.decision)
+    except ValueError as e:
+        raise HTTPException(400,str(e))
+    with db() as c:
+        key = project_exists(c, project_id)
+        c.execute("SELECT id FROM projects WHERE id=%s FOR UPDATE", (key,))
+        task = c.execute("SELECT * FROM tasks WHERE id=%s AND project_id=%s FOR UPDATE", (task_id,key)).fetchone()
+        if not task:
+            raise HTTPException(404,"Task not found.")
+        if task['status'] != 'submitted':
+            raise HTTPException(409,"Task is not awaiting review.")
+        submission = c.execute("UPDATE task_submissions SET status=%s,reviewed_at=now() WHERE id=%s AND task_id=%s AND status='pending' RETURNING id",
+                               ('accepted' if status=='accepted' else 'returned',submission_id,task_id)).fetchone()
+        if not submission:
+            raise HTTPException(409,"Submission is no longer pending.")
+        return c.execute("UPDATE tasks SET status=%s,claimed_at=NULL,updated_at=now() WHERE id=%s AND project_id=%s RETURNING *",
+                         (status,task_id,key)).fetchone()
