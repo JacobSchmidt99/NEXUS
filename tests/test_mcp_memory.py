@@ -24,3 +24,9 @@ class TestMcpMemory(unittest.TestCase):
         self.assertEqual(len(data["notes"]),1)
         self.assertTrue(data["truncated"])
         self.assertLessEqual(len(context),MAX_CONTEXT)
+    def test_record_cap_is_reported(self):
+        project={"id":uuid4(),"name":"test"}
+        notes=[{"id":uuid4(),"body":"note","created_at":"today"} for _ in range(21)]
+        result=json.loads(make_context(project,notes))
+        self.assertEqual(len(result["notes"]),20)
+        self.assertTrue(result["truncated"])

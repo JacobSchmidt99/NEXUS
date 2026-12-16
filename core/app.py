@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from policy import authorize
 from handoff import make_prompt, permit_request
+from proposals import review_decision, approved_note
 
 
 def db():
@@ -23,6 +24,14 @@ async def lifespan(app):
         c.execute('CREATE TABLE IF NOT EXISTS sessions (id uuid PRIMARY KEY, project_id uuid REFERENCES projects(id), objective text NOT NULL, result jsonb NOT NULL, created_at timestamptz DEFAULT now())')
         c.execute('CREATE TABLE IF NOT EXISTS notes (id uuid PRIMARY KEY, project_id uuid REFERENCES projects(id), body text NOT NULL, created_at timestamptz DEFAULT now())')
         c.execute("""CREATE TABLE IF NOT EXISTS handoffs (id uuid PRIMARY KEY, project_id uuid NOT NULL REFERENCES projects(id), provider text NOT NULL, role text NOT NULL, objective text NOT NULL, prompt text NOT NULL, response text, created_at timestamptz NOT NULL DEFAULT now(), completed_at timestamptz)""")
+        c.execute("""CREATE TABLE IF NOT EXISTS memory_proposals (
+            id uuid PRIMARY KEY, project_id uuid NOT NULL REFERENCES projects(id),
+            source text NOT NULL, body text NOT NULL CHECK (char_length(body) BETWEEN 1 AND 6000),
+            status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected')),
+            created_at timestamptz NOT NULL DEFAULT now(), reviewed_at timestamptz,
+            note_id uuid REFERENCES notes(id)
+        )""")
+        c.execute("CREATE INDEX IF NOT EXISTS memory_proposals_project_status_idx ON memory_proposals(project_id,status,created_at)")
     yield
 
 app = FastAPI(title='NEXUS Core', lifespan=lifespan)
@@ -34,6 +43,9 @@ async def local_browser_guard(request: Request, call_next):
     ):
         return JSONResponse({'detail': 'Untrusted local request.'}, status_code=403)
     return await call_next(request)
+
+class ProposalReview(BaseModel):
+    decision: str
 
 class Handoff(BaseModel):
     provider: str
@@ -146,3 +158,40 @@ def complete_handoff(project_id: str, handoff_id: str, response: HandoffResponse
         if c.execute('SELECT 1 FROM handoffs WHERE id=%s AND project_id=%s', (handoff_key,key)).fetchone():
             raise HTTPException(409, 'This handoff already has a saved response.')
         raise HTTPException(404, 'Handoff not found')
+
+@app.get('/api/projects/{project_id}/proposals')
+def list_proposals(project_id: str):
+    with db() as c:
+        key = project_exists(c, project_id)
+        return c.execute(
+            "SELECT * FROM memory_proposals WHERE project_id=%s ORDER BY (status='pending') DESC,created_at DESC,id DESC LIMIT 100",
+            (key,)
+        ).fetchall()
+
+@app.post('/api/projects/{project_id}/proposals/{proposal_id}/review')
+def review_proposal(project_id: str, proposal_id: str, review: ProposalReview):
+    from uuid import UUID
+    try:
+        pid = UUID(proposal_id)
+        status = review_decision(review.decision)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    with db() as c:
+        key = project_exists(c, project_id)
+        row = c.execute(
+            "SELECT * FROM memory_proposals WHERE id=%s AND project_id=%s FOR UPDATE",
+            (pid,key)
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, 'Proposal not found')
+        if row['status'] != 'pending':
+            raise HTTPException(409, 'Proposal already reviewed')
+        note_id = None
+        if status == 'approved':
+            note_id = uuid4()
+            c.execute("INSERT INTO notes(id,project_id,body) VALUES (%s,%s,%s)",
+                      (note_id,key,approved_note(pid,row['source'],row['body'])))
+        return c.execute(
+            "UPDATE memory_proposals SET status=%s,reviewed_at=now(),note_id=%s WHERE id=%s AND project_id=%s RETURNING *",
+            (status,note_id,pid,key)
+        ).fetchone()

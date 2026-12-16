@@ -6,8 +6,8 @@ function message(t){$('message').textContent=t}function notice(t){$('notice').te
 function show(id){for(const p of ['hub','setup','workspace'])$(p).hidden=p!==id; if(id==='hub')resizeCore();}
 for(const name of names){const a=el('div','','agent'),l=el('label',''),c=document.createElement('input');c.type='checkbox';c.checked=true;c.value=name;l.append(c,el('b',name));a.append(l,el('small','Simulated · disconnected'));$('agents').append(a);for(const id of ['hub-agents','connections']){const card=el('div','','agent'),info=el('div','');info.append(el('b',name),el('small','Not connected'));if(id==='hub-agents')card.append(el('span','','dot'),info);else{card.append(info,el('small','Live integration planned'))}$(id).append(card)}}
 $('home').onclick=()=>show('hub');$('begin').onclick=()=>show(projects.length?'workspace':'setup');$('continue').onclick=()=>show('workspace');$('back').onclick=()=>show('hub');$('integrations').onclick=()=>show('setup');$('new-project').onclick=()=> $('project-name').focus();
-async function loadProjects(){projects=await api('/projects');if(!projects.some(p=>p.id===current))current=projects[0]?.id??null;renderProjects();await history();await loadHandoffs()}
-function renderProjects(){$('projects').replaceChildren();if(!projects.length)$('projects').append(el('small','No workspaces yet'));for(const p of projects){const b=el('button',p.name,'project'+(p.id===current?' selected':''));b.onclick=async()=>{current=p.id;renderProjects();$('result').replaceChildren();$('handoffs').replaceChildren();$('handoff-status').textContent='';$('handoff-objective').value='';$('handoff-notes').checked=false;message('');try{await history();await loadHandoffs()}catch(e){notice(e.message)}};$('projects').append(b)}$('title').textContent=projects.find(p=>p.id===current)?.name||'Your workspace';$('empty').hidden=!!current;$('project-content').hidden=!current;$('counts').textContent=`${projects.length} workspace${projects.length===1?'':'s'} · 0 connected agents · $0 automated AI spend`;$('begin').firstChild.textContent=projects.length?'Open workspace ':'Get started '}
+async function loadProjects(){projects=await api('/projects');if(!projects.some(p=>p.id===current))current=projects[0]?.id??null;renderProjects();await history();await loadHandoffs();await loadProposals()}
+function renderProjects(){$('projects').replaceChildren();if(!projects.length)$('projects').append(el('small','No workspaces yet'));for(const p of projects){const b=el('button',p.name,'project'+(p.id===current?' selected':''));b.onclick=async()=>{current=p.id;renderProjects();$('result').replaceChildren();$('handoffs').replaceChildren();$('proposals').replaceChildren();$('proposal-status').textContent='';$('handoff-status').textContent='';$('handoff-objective').value='';$('handoff-notes').checked=false;message('');try{await history();await loadHandoffs();await loadProposals()}catch(e){notice(e.message)}};$('projects').append(b)}$('title').textContent=projects.find(p=>p.id===current)?.name||'Your workspace';$('empty').hidden=!!current;$('project-content').hidden=!current;$('counts').textContent=`${projects.length} workspace${projects.length===1?'':'s'} · 0 connected agents · $0 automated AI spend`;$('begin').firstChild.textContent=projects.length?'Open workspace ':'Get started '}
 async function history(){$('notes').replaceChildren();$('history').replaceChildren();if(!current)return;const id=current,d=await api('/projects/'+id+'/history');if(id!==current)return;$('notes').replaceChildren();$('history').replaceChildren();for(const n of d.notes)entry($('notes'),new Date(n.created_at).toLocaleString(),n.body);for(const s of d.sessions){const details=document.createElement('details');details.className='entry';details.append(el('summary',s.objective));for(const a of s.result.responses)entry(details,a.agent,a.text);entry(details,'Consensus',s.result.consensus);$('history').append(details)}if(!d.notes.length)$('notes').append(el('small','No saved memories yet.'));if(!d.sessions.length)$('history').append(el('small','No sessions yet.'))}
 $('project-form').onsubmit=async e=>{e.preventDefault();if(!ready)return;try{notice('');const p=await api('/projects',{name:$('project-name').value});current=p.id;$('project-name').value='';$('result').replaceChildren();message('');await loadProjects()}catch(e){notice(e.message)}};
 $('note-form').onsubmit=async e=>{e.preventDefault();if(!current)return;try{notice('');await api('/projects/'+current+'/notes',{body:$('note').value});$('note').value='';await history()}catch(e){notice(e.message)}};
@@ -54,6 +54,36 @@ $('handoff-form').onsubmit=async e=>{
   catch(err){if(id===current)$('handoff-status').textContent=err.message}
   finally{handoffBusy=false;$('handoff-create').disabled=false}
 };
+// Pending MCP suggestions remain separate from approved notes.
+async function loadProposals(){
+  const id=current;if(!id){$('proposals').replaceChildren();return}
+  const rows=await api('/projects/'+id+'/proposals');
+  if(id!==current)return;
+  const root=$('proposals');root.replaceChildren();
+  if(!rows.length)root.append(el('small','No proposals yet.'));
+  for(const p of rows){
+    const box=el('div','','entry');
+    box.append(el('strong',p.status.toUpperCase()),el('small',p.source+' · '+new Date(p.created_at).toLocaleString()),el('div',p.body));
+    if(p.status==='pending'){
+      const actions=el('div','','handoff-actions');
+      const approve=el('button','Approve as memory'),reject=el('button','Reject','quiet');
+      approve.type=reject.type='button';
+      async function review(decision){
+        if(id!==current||approve.disabled)return;
+        if(decision==='approve'&&!window.confirm('Add this proposal to approved shared project notes?'))return;
+        approve.disabled=reject.disabled=true;
+        try{
+          await api('/projects/'+id+'/proposals/'+p.id+'/review',{decision});
+          if(id===current){$('proposal-status').textContent=decision==='approve'?'Approved and saved as memory.':'Rejected.';await loadProposals();await history()}
+        }catch(err){if(id===current)$('proposal-status').textContent=err.message}
+        finally{approve.disabled=reject.disabled=false}
+      }
+      approve.onclick=()=>review('approve');reject.onclick=()=>review('reject');actions.append(approve,reject);box.append(actions);
+    }
+    root.append(box);
+  }
+}
+$('refresh-proposals').onclick=async()=>{try{$('proposal-status').textContent='';await loadProposals()}catch(err){$('proposal-status').textContent=err.message}};
 // Procedural star: no downloaded assets, model inference, or graphics framework.
 const canvas=$('core'),ctx=canvas.getContext('2d');let w=0,h=0,t=0,last=0,frame=0;const preference=matchMedia('(prefers-reduced-motion: reduce)');let paused=preference.matches;try{const saved=localStorage.getItem('nexus-motion');if(saved!==null)paused=saved==='paused'}catch{};
 const stars=Array.from({length:130},(_,i)=>({x:((i*137.508)%997)/997,y:((i*73.71)%991)/991,r:.3+(i%7)*.13,a:.12+(i%6)*.065}));const strands=Array.from({length:42},(_,i)=>({a:i*2.399,phase:i*.47,alpha:.12+(i%7)*.035,tilt:.45+(i%9)*.05}));
