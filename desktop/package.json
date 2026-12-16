@@ -1,0 +1,7 @@
+{
+  "name": "nexus-desktop",
+  "private": true,
+  "version": "0.2.1",
+  "scripts": {"build": "tauri build"},
+  "devDependencies": {"@tauri-apps/cli": "^2.0.0"}
+}
