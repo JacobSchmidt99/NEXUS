@@ -1,0 +1,9 @@
+# v0.4.1 — prompt-first workspace
+
+Owner feedback: no dense forms or manual save steps in the primary workflow. Preserve the animated Cosmic Hub. Workspace now opens to a streamlined conversation with one composer; the title is derived automatically, the objective is queued to Claude using the existing task API, and status/results refresh from the local database every 4.5 seconds only in the visible conversation. No extra AI calls are made. Enter sends; Shift+Enter makes a new line. The existing task functionality remains pull-based: Claude Desktop must be asked to fetch its queued tasks and must have the task tools explicitly enabled.
+
+Task results persist automatically. Accept only marks a result complete; Accept & remember completes it and creates a provenance-tagged approved note in the same database transaction. Results over 7400 characters show "Accept & remember excerpt" and retain full text in history. Pending memory proposals appear only when review is needed. Owner approval remains an explicit action. Memory, reviewed suggestions, manual handoffs, simulation and provider configuration are available outside the main composer. Existing notes, handoffs, tasks and simulation history are not migrated or deleted.
+
+Upgrade with existing Git checkout: git fetch origin; git switch v0.4.1-clean-ui; docker compose up -d --build. No new desktop executable or new Claude permissions required beyond v0.4 task flag. Refresh/reopen desktop. If coming from v0.3.1, enable NEXUS_MCP_ALLOW_TASKS=1 in the old Claude config before testing.
+
+Checks: 28 Python unit tests, Python and JS syntax, mock DOM test covering one prompt/task queue, status, acceptance/remember, and navigation. An attempted browser test was blocked by missing Chromium binary on the development host. Full visual/runtime validation on Windows and DB integration tests remain pending. No claims of automated provider dispatch or actual new provider connectivity.

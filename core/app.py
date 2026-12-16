@@ -67,6 +67,7 @@ class TaskCreate(BaseModel):
 class TaskReview(BaseModel):
     decision: str
     submission_id: str
+    remember: bool = False
 
 class ProposalReview(BaseModel):
     decision: str
@@ -260,9 +261,14 @@ def review_task(project_id: str, task_id: str, review: TaskReview):
             raise HTTPException(404,"Task not found.")
         if task['status'] != 'submitted':
             raise HTTPException(409,"Task is not awaiting review.")
-        submission = c.execute("UPDATE task_submissions SET status=%s,reviewed_at=now() WHERE id=%s AND task_id=%s AND status='pending' RETURNING id",
+        submission = c.execute("UPDATE task_submissions SET status=%s,reviewed_at=now() WHERE id=%s AND task_id=%s AND status='pending' RETURNING id,body,source",
                                ('accepted' if status=='accepted' else 'returned',submission_id,task_id)).fetchone()
         if not submission:
             raise HTTPException(409,"Submission is no longer pending.")
+        if review.remember and status == 'accepted':
+            raw = submission['body']
+            excerpt = raw[:7400] + ('\n[Excerpt truncated; complete result remains in task history.]' if len(raw)>7400 else '')
+            body = f"Source: {submission['source']}; owner-accepted task {task_id}, submission {submission_id}\n\n{excerpt}"
+            c.execute("INSERT INTO notes(id,project_id,body) VALUES (%s,%s,%s)",(uuid4(),key,body))
         return c.execute("UPDATE tasks SET status=%s,claimed_at=NULL,updated_at=now() WHERE id=%s AND project_id=%s RETURNING *",
                          (status,task_id,key)).fetchone()
