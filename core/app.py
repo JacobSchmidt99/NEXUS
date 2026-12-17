@@ -4,11 +4,10 @@ from uuid import uuid4
 import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
-import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
-from policy import authorize
+from policy import authorize, simulation_result
 from handoff import make_prompt, permit_request
 from proposals import review_decision, approved_note
 from task_policy import task_fields, task_key, reviewed_status, MAX_OPEN_TASKS
@@ -123,20 +122,14 @@ def note(project_id: str,n: Note):
         key=project_exists(c,project_id)
         return c.execute('INSERT INTO notes(id,project_id,body) VALUES (%s,%s,%s) RETURNING *',(uuid4(),key,n.body.strip())).fetchone()
 @app.post('/api/brainstorm')
-async def brainstorm(b: Brainstorm):
+def brainstorm(b: Brainstorm):
     try: policy=authorize(b.mode,b.agents,b.rounds)
     except ValueError as e: raise HTTPException(400,str(e))
     if not b.objective.strip(): raise HTTPException(400,'Objective is empty')
-    with db() as c: key=project_exists(c,b.project_id)
-    try:
-        async with httpx.AsyncClient(timeout=15,trust_env=False) as client:
-            r=await client.post(os.environ['WORKFLOW_URL'],json={'objective':b.objective,'agents':b.agents,'mode':'simulation'})
-            r.raise_for_status(); result=r.json()
-        if not isinstance(result,dict) or result.get('mode')!='simulation' or [x['agent'] for x in result['responses']]!=b.agents or not isinstance(result['consensus'],str): raise ValueError('Invalid workflow response')
-    except (httpx.HTTPError,ValueError,KeyError,TypeError) as e:
-        raise HTTPException(503,'Simulation workflow unavailable or invalid. Import and publish the bundled n8n workflow.') from e
+    result=simulation_result(b.agents)
     result['policy']=policy
     with db() as c:
+        key=project_exists(c,b.project_id)
         return c.execute('INSERT INTO sessions(id,project_id,objective,result) VALUES (%s,%s,%s,%s) RETURNING *',(uuid4(),key,b.objective,Jsonb(result))).fetchone()
 
 @app.get('/api/projects/{project_id}/handoffs')
