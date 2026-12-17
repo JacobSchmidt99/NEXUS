@@ -5,5 +5,6 @@ function New-Secret { $bytes = New-Object byte[] 32; $rng = [System.Security.Cry
 if (-not (Test-Path .env)) { @("DB_PASSWORD=$(New-Secret)") | Set-Content -Encoding ascii .env }
 docker compose up -d --build
 if ($LASTEXITCODE -ne 0) { throw 'Docker Compose failed. Check Docker Desktop and the output above.' }
-Write-Host 'Dashboard: http://localhost:3000'
+Write-Host 'Dashboard: http://127.0.0.1:3000'
+Write-Host 'ChatGPT sign-in uses that loopback address. localhost will not match the OAuth callback.'
 Write-Host 'Stack: db, core, and ui.'

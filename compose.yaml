@@ -18,9 +18,15 @@ services:
     build: ./core
     environment:
       DB_PASSWORD: ${DB_PASSWORD}
+      NEXUS_STATE_DIR: /var/lib/nexus
+      NEXUS_CHATGPT_REDIRECT_URI: ${NEXUS_CHATGPT_REDIRECT_URI:-http://127.0.0.1:3000/api/auth/chatgpt/callback}
+      NEXUS_BYOK_DAILY_USD_CAP: ${NEXUS_BYOK_DAILY_USD_CAP:-1.00}
+      NEXUS_MAX_OUTPUT_TOKENS: ${NEXUS_MAX_OUTPUT_TOKENS:-1024}
+    volumes: [nexus_state:/var/lib/nexus]
     depends_on:
       db: {condition: service_healthy}
-    networks: [private]
+    # private reaches db and ui. egress is only for explicit ChatGPT sign-in and owner-selected model calls.
+    networks: [private, egress]
     restart: unless-stopped
   ui:
     build: ./ui
@@ -33,5 +39,8 @@ networks:
     internal: true
   localhost_access:
     driver: bridge
+  egress:
+    driver: bridge
 volumes:
   db_data:
+  nexus_state:

@@ -1,16 +1,34 @@
 import os
+import time
 from contextlib import asynccontextmanager
-from uuid import uuid4
+from datetime import datetime, timezone
+from decimal import Decimal
+from urllib.parse import urlparse
+from uuid import UUID, uuid4
 import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 from policy import authorize, simulation_result
 from handoff import make_prompt, permit_request
-from proposals import review_decision, approved_note
+from proposals import review_decision, approved_note, MAX_PENDING
 from task_policy import task_fields, task_key, reviewed_status, MAX_OPEN_TASKS
+from siwc import (
+    OAuthError, StateStore, agent_name_from, begin_login, complete_login, configured_key,
+    disconnect_login, fetch_discovery, fetch_jwks, official_endpoints, redirect_from,
+    resource_from, resolve_endpoints, set_api_key, usable_access_token, refresh_login,
+)
+from spend import (
+    CapExceeded, cap_decision, charges_byok, daily_cap_from, money, output_limit_from,
+    rates_for, start_of_month, static_xai_models, summarize,
+)
+from providers import (
+    ProviderError, assemble_prompt, assign_active, bounded_text, choose_model, complete_model,
+    connection_view, fetch_model_list, guarded_estimate, https_base, priced_models,
+    proposal_draft, resolve_active, settle_usage,
+)
 
 
 def db():
@@ -46,7 +64,156 @@ async def lifespan(app):
         )""")
         c.execute("CREATE INDEX IF NOT EXISTS tasks_project_status_idx ON tasks(project_id,status,created_at)")
         c.execute("CREATE UNIQUE INDEX IF NOT EXISTS task_one_pending_submission_idx ON task_submissions(task_id) WHERE status='pending'")
+        c.execute("""CREATE TABLE IF NOT EXISTS chat_turns (
+          id uuid PRIMARY KEY, project_id uuid NOT NULL REFERENCES projects(id),
+          provider text NOT NULL, model text NOT NULL, prompt text NOT NULL, response text NOT NULL,
+          usage jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now()
+        )""")
+        c.execute("CREATE INDEX IF NOT EXISTS chat_turns_project_idx ON chat_turns(project_id, created_at)")
+        c.execute("""CREATE TABLE IF NOT EXISTS provider_usage (
+          id uuid PRIMARY KEY, project_id uuid REFERENCES projects(id),
+          provider text NOT NULL, billing text NOT NULL CHECK (billing IN ('byok','chatgpt_plan')),
+          model text NOT NULL, input_tokens integer NOT NULL DEFAULT 0, output_tokens integer NOT NULL DEFAULT 0,
+          estimated_usd numeric(14,6) NOT NULL DEFAULT 0, created_at timestamptz NOT NULL DEFAULT now()
+        )""")
+        c.execute("CREATE INDEX IF NOT EXISTS provider_usage_created_idx ON provider_usage(created_at)")
     yield
+
+_ENDPOINTS = {"at": 0.0, "value": None}
+_JWKS = {"at": 0.0, "value": None}
+_MODELS = {}
+NO_STORE = {"Cache-Control": "no-store"}
+
+def state_store():
+    directory = os.environ.get("NEXUS_STATE_DIR") or os.path.join(os.path.expanduser("~"), ".nexus")
+    return StateStore(directory)
+
+def runtime_settings():
+    return {
+        "cap": daily_cap_from(os.environ.get("NEXUS_BYOK_DAILY_USD_CAP", "1.00")),
+        "max_output": output_limit_from(os.environ.get("NEXUS_MAX_OUTPUT_TOKENS", "1024")),
+        "openai_base": https_base(os.environ.get("NEXUS_OPENAI_API_BASE"), "https://api.openai.com/v1"),
+        "xai_base": https_base(os.environ.get("NEXUS_XAI_BASE"), "https://api.x.ai/v1"),
+    }
+
+def oauth_endpoints(discover=False):
+    now = time.time()
+    if _ENDPOINTS["value"] and now - _ENDPOINTS["at"] < 3600 and not discover:
+        return _ENDPOINTS["value"]
+    discovery = None
+    if discover and not os.environ.get("NEXUS_OPENAI_AUTHORIZE_URL"):
+        issuer = (os.environ.get("NEXUS_OPENAI_ISSUER") or "https://auth.openai.com").rstrip("/")
+        try:
+            discovery = fetch_discovery(issuer)
+        except Exception:
+            discovery = None
+    resolved = resolve_endpoints(os.environ, discovery)
+    _ENDPOINTS.update(at=now, value=resolved)
+    return resolved
+
+def signing_keys():
+    now = time.time()
+    if _JWKS["value"] and now - _JWKS["at"] < 900:
+        return _JWKS["value"]
+    keys = fetch_jwks(oauth_endpoints()["jwks_uri"])
+    _JWKS.update(at=now, value=keys)
+    return keys
+
+def usage_totals(c, now=None):
+    clock = now or datetime.now(timezone.utc)
+    rows = c.execute(
+        "SELECT billing, input_tokens, output_tokens, estimated_usd, created_at FROM provider_usage WHERE created_at >= %s",
+        (start_of_month(clock),),
+    ).fetchall()
+    return summarize(rows, clock)
+
+def _remember_models(kind, loader, force):
+    now = time.time()
+    hit = _MODELS.get(kind)
+    if hit and not force and now - hit["at"] < hit["ttl"]:
+        return hit["models"], hit["error"]
+    try:
+        models = loader()
+        error = None
+        ttl = 600
+    except (ProviderError, OAuthError) as exc:
+        models = hit["models"] if hit else []
+        error = str(exc)
+        ttl = 30
+    _MODELS[kind] = {"at": now, "ttl": ttl, "models": models, "error": error}
+    return models, error
+
+def model_catalog(state, force=False):
+    cfg = runtime_settings()
+    catalog = {
+        "chatgpt": [], "xai": static_xai_models(), "openai": [],
+        "chatgpt_error": None, "openai_error": None, "xai_error": None,
+    }
+    account = state.get("account") or {}
+    if account.get("access_token") and account.get("plan_usage_enabled"):
+        def load_chatgpt():
+            token = usable_access_token(
+                state_store(), endpoints=oauth_endpoints(), resource=resource_from(os.environ),
+                jwks=signing_keys(), now=time.time(),
+            )
+            return fetch_model_list(cfg["openai_base"] + "/models", token)
+        catalog["chatgpt"], catalog["chatgpt_error"] = _remember_models("chatgpt", load_chatgpt, force)
+    if configured_key(state, "xai"):
+        def load_xai():
+            found = priced_models(fetch_model_list(cfg["xai_base"] + "/models", configured_key(state, "xai")))
+            return found or static_xai_models()
+        catalog["xai"], catalog["xai_error"] = _remember_models("xai", load_xai, force)
+        if not catalog["xai"]:
+            catalog["xai"] = static_xai_models()
+    if configured_key(state, "openai"):
+        def load_openai():
+            return priced_models(fetch_model_list(cfg["openai_base"] + "/models", configured_key(state, "openai")))
+        catalog["openai"], catalog["openai_error"] = _remember_models("openai", load_openai, force)
+    return catalog
+
+def provider_snapshot(force=False):
+    store = state_store()
+    state = store.read()
+    try:
+        ends = oauth_endpoints(discover=False)
+        host = urlparse(ends["authorization_endpoint"]).hostname or "auth.openai.com"
+        official = official_endpoints(ends)
+        catalog = model_catalog(state, force)
+        state = store.read()
+    except ValueError:
+        host = "auth.openai.com"
+        official = False
+        catalog = {"chatgpt": [], "xai": static_xai_models(), "openai": [], "chatgpt_error": "Authorization settings are invalid.", "openai_error": None, "xai_error": None}
+    cfg = runtime_settings()
+    with db() as c:
+        totals = usage_totals(c)
+    return connection_view(
+        state, totals=totals, cap=cfg["cap"], models=catalog, max_output=cfg["max_output"],
+        authorize_host=host, official=official,
+    ), state
+
+def drop_reservation(reservation):
+    if not reservation:
+        return
+    with db() as c:
+        c.execute("DELETE FROM provider_usage WHERE id=%s", (reservation,))
+
+def call_provider(provider, model, packed):
+    cfg = runtime_settings()
+    if provider == "chatgpt":
+        token = usable_access_token(
+            state_store(), endpoints=oauth_endpoints(), resource=resource_from(os.environ),
+            jwks=signing_keys(), now=time.time(),
+        )
+        credential, base = token, cfg["openai_base"]
+    elif provider == "xai":
+        credential, base = configured_key(state_store().read(), "xai"), cfg["xai_base"]
+    else:
+        credential, base = configured_key(state_store().read(), "openai"), cfg["openai_base"]
+    return complete_model(
+        provider, credential=credential, model=model, instructions=packed["instructions"],
+        prompt=packed["prompt"], max_output=cfg["max_output"], base_url=base,
+    )
 
 app = FastAPI(title='NEXUS Core', lifespan=lifespan)
 @app.middleware('http')
@@ -265,3 +432,233 @@ def review_task(project_id: str, task_id: str, review: TaskReview):
             c.execute("INSERT INTO notes(id,project_id,body) VALUES (%s,%s,%s)",(uuid4(),key,body))
         return c.execute("UPDATE tasks SET status=%s,claimed_at=NULL,updated_at=now() WHERE id=%s AND project_id=%s RETURNING *",
                          (status,task_id,key)).fetchone()
+
+class SignIn(BaseModel):
+    purpose: str = "signin"
+
+class ByokBody(BaseModel):
+    provider: str
+    api_key: str = ""
+
+class ActiveBody(BaseModel):
+    provider: str
+    model: str | None = None
+
+class ChatBody(BaseModel):
+    prompt: str = Field(min_length=1, max_length=3000)
+    include_notes: bool = False
+    model: str | None = None
+
+def private(payload, status_code=200):
+    return JSONResponse(payload, status_code=status_code, headers=NO_STORE)
+
+@app.get('/api/providers')
+def provider_status(refresh: bool = False):
+    view, _state = provider_snapshot(force=refresh)
+    return private(view)
+
+@app.post('/api/auth/chatgpt/start')
+def chatgpt_start(body: SignIn):
+    try:
+        url = begin_login(
+            state_store(), endpoints=oauth_endpoints(discover=True), redirect_uri=redirect_from(os.environ),
+            resource=resource_from(os.environ), agent_name=agent_name_from(os.environ),
+            purpose=body.purpose, now=time.time(),
+        )
+    except (OAuthError, ValueError) as exc:
+        raise HTTPException(400, str(exc))
+    return private({"authorize_url": url})
+
+@app.get('/api/auth/chatgpt/callback')
+def chatgpt_callback(code: str | None = None, state: str | None = None, client_id: str | None = None, error: str | None = None, iss: str | None = None):
+    flag = "exchange"
+    try:
+        result = complete_login(
+            state_store(),
+            {"code": code or "", "state": state or "", "client_id": client_id or "", "error": error or "", "iss": iss or ""},
+            endpoints=oauth_endpoints(), redirect_uri=redirect_from(os.environ),
+            resource=resource_from(os.environ), jwks=signing_keys(), now=time.time(),
+        )
+        flag = "connected" if result["plan_usage_enabled"] else "plan_off"
+        _MODELS.pop("chatgpt", None)
+    except OAuthError as exc:
+        flag = exc.code if exc.code in {"denied", "state", "incomplete", "exchange", "identity"} else "exchange"
+    except Exception:
+        flag = "exchange"
+    return RedirectResponse("http://127.0.0.1:3000/?chatgpt=" + flag, status_code=303, headers=NO_STORE)
+
+@app.post('/api/auth/chatgpt/disconnect')
+def chatgpt_disconnect():
+    result = disconnect_login(state_store(), endpoints=oauth_endpoints())
+    _MODELS.pop("chatgpt", None)
+    view, _state = provider_snapshot()
+    view["revocation_confirmed"] = bool(result["revoked"])
+    return private(view)
+
+@app.post('/api/providers/byok')
+def save_byok(body: ByokBody):
+    try:
+        with state_store().exclusive() as (data, save):
+            set_api_key(data, body.provider, body.api_key)
+            save()
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    _MODELS.pop(body.provider, None)
+    view, _state = provider_snapshot(force=True)
+    return private(view)
+
+@app.post('/api/providers/active')
+def save_active(body: ActiveBody):
+    view, state = provider_snapshot(force=True)
+    account = state.get("account") or {}
+    try:
+        with state_store().exclusive() as (data, save):
+            assign_active(
+                data, body.provider, body.model, view["models"].get(body.provider) or [],
+                connected=bool(account.get("access_token")), plan=bool(account.get("plan_usage_enabled")),
+                xai_key=bool(configured_key(data, "xai")), openai_key=bool(configured_key(data, "openai")),
+            )
+            save()
+    except ProviderError as exc:
+        raise HTTPException(exc.status, str(exc))
+    refreshed, _state = provider_snapshot()
+    return private(refreshed)
+
+@app.get('/api/projects/{project_id}/chat')
+def list_chat(project_id: str):
+    with db() as c:
+        key = project_exists(c, project_id)
+        return c.execute(
+            """SELECT * FROM (SELECT * FROM chat_turns WHERE project_id=%s ORDER BY created_at DESC, id DESC LIMIT 50) recent
+               ORDER BY created_at ASC, id ASC""",
+            (key,),
+        ).fetchall()
+
+@app.post('/api/projects/{project_id}/chat')
+def chat(project_id: str, body: ChatBody):
+    _view, state = provider_snapshot()
+    provider = resolve_active(state)
+    if provider == "mcp":
+        raise HTTPException(409, "No live model is selected. The prompt was not sent.")
+    cfg = runtime_settings()
+    if provider == "chatgpt" and not _view["chatgpt"]["plan_usage_enabled"]:
+        raise HTTPException(409, "ChatGPT plan usage is not enabled. Enable it, or choose an API key. Nothing was sent.")
+    if not _view["ready"] or _view["active"]["provider"] != provider:
+        raise HTTPException(409, "The selected provider is not ready. Nothing was sent.")
+    available = _view["models"].get(provider) or []
+    try:
+        chosen = choose_model(body.model or state.get("active_model"), available)
+    except ProviderError as exc:
+        raise HTTPException(exc.status, str(exc))
+    if charges_byok(provider) and rates_for(chosen) is None:
+        raise HTTPException(400, f"No local price for {chosen}. The API call was not sent.")
+    with db() as c:
+        key = project_exists(c, project_id)
+        notes = []
+        if body.include_notes:
+            notes = [row["body"] for row in c.execute(
+                "SELECT body FROM notes WHERE project_id=%s ORDER BY created_at DESC, id DESC LIMIT 20", (key,)
+            ).fetchall()]
+    try:
+        packed = assemble_prompt(body.prompt, notes, body.include_notes)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    reservation = None
+    estimate = Decimal("0")
+    if charges_byok(provider):
+        try:
+            estimate = guarded_estimate(chosen, packed["instructions"], packed["prompt"], cfg["max_output"])
+            with db() as c:
+                c.execute("SELECT pg_advisory_xact_lock(872341)")
+                totals = usage_totals(c)
+                cap_decision(totals["byok_daily_usd"], estimate, cfg["cap"])
+                reservation = c.execute(
+                    """INSERT INTO provider_usage (id, project_id, provider, billing, model, input_tokens, output_tokens, estimated_usd)
+                       VALUES (%s,%s,%s,'byok',%s,0,0,%s) RETURNING id""",
+                    (uuid4(), key, provider, chosen, estimate),
+                ).fetchone()["id"]
+        except CapExceeded as exc:
+            raise HTTPException(402, str(exc))
+        except ProviderError as exc:
+            raise HTTPException(exc.status, str(exc))
+    try:
+        text, usage = call_provider(provider, chosen, packed)
+    except ProviderError as exc:
+        if exc.status == 401 and provider == "chatgpt":
+            _JWKS["value"] = None
+            try:
+                refresh_login(
+                    state_store(), endpoints=oauth_endpoints(), resource=resource_from(os.environ),
+                    jwks=signing_keys(), now=time.time(), force=True,
+                )
+                text, usage = call_provider(provider, chosen, packed)
+            except (ProviderError, OAuthError) as retry:
+                drop_reservation(reservation)
+                raise HTTPException(getattr(retry, "status", 401), str(retry))
+        else:
+            drop_reservation(reservation)
+            raise HTTPException(exc.status, str(exc))
+    except OAuthError as exc:
+        drop_reservation(reservation)
+        raise HTTPException(401, str(exc))
+    text = bounded_text(text)
+    cost = settle_usage(provider, chosen, usage, estimate)
+    billing = "chatgpt_plan" if provider == "chatgpt" else "byok"
+    usage_json = {
+        "input_tokens": usage["input_tokens"], "output_tokens": usage["output_tokens"],
+        "estimated_usd": money(cost), "billing": billing, "reported": bool(usage.get("reported")),
+        "model": chosen, "provider": provider,
+    }
+    with db() as c:
+        if reservation:
+            c.execute(
+                "UPDATE provider_usage SET input_tokens=%s, output_tokens=%s, estimated_usd=%s WHERE id=%s",
+                (usage["input_tokens"], usage["output_tokens"], cost, reservation),
+            )
+        elif provider == "chatgpt":
+            c.execute(
+                """INSERT INTO provider_usage (id, project_id, provider, billing, model, input_tokens, output_tokens, estimated_usd)
+                   VALUES (%s,%s,'chatgpt','chatgpt_plan',%s,%s,%s,0)""",
+                (uuid4(), key, chosen, usage["input_tokens"], usage["output_tokens"]),
+            )
+        turn = c.execute(
+            """INSERT INTO chat_turns (id, project_id, provider, model, prompt, response, usage)
+               VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
+            (uuid4(), key, provider, chosen, packed["prompt"], text, Jsonb(usage_json)),
+        ).fetchone()
+    if state.get("active_model") != chosen:
+        with state_store().exclusive() as (data, save):
+            if resolve_active(data) == provider:
+                data["active_model"] = chosen
+                save()
+    return turn
+
+@app.post('/api/projects/{project_id}/chat/{turn_id}/propose', status_code=201)
+def propose_chat(project_id: str, turn_id: str):
+    try:
+        turn_key = UUID(turn_id)
+    except ValueError:
+        raise HTTPException(400, "Invalid chat ID")
+    with db() as c:
+        key = project_exists(c, project_id)
+        c.execute("SELECT id FROM projects WHERE id=%s FOR UPDATE", (key,))
+        turn = c.execute("SELECT response FROM chat_turns WHERE id=%s AND project_id=%s", (turn_key, key)).fetchone()
+        if not turn:
+            raise HTTPException(404, "Chat reply not found.")
+        try:
+            body, source = proposal_draft(turn["response"])
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        existing = c.execute(
+            "SELECT * FROM memory_proposals WHERE project_id=%s AND body=%s AND status='pending' LIMIT 1",
+            (key, body),
+        ).fetchone()
+        if existing:
+            return existing
+        count = c.execute("SELECT count(*) AS n FROM memory_proposals WHERE project_id=%s AND status='pending'", (key,)).fetchone()["n"]
+        if count >= MAX_PENDING:
+            raise HTTPException(409, "Pending proposal limit reached. Review existing suggestions first.")
+        return c.execute(
+            "INSERT INTO memory_proposals (id, project_id, source, body) VALUES (%s,%s,%s,%s) RETURNING *",
+            (uuid4(), key, source, body),
+        ).fetchone()
