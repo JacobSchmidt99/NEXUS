@@ -1,1 +1,54 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>NEXUS | Intelligence hub</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head><body><header><button class="brand" id="home">N E X U S<small>Intelligence network</small></button><nav><button class="quiet" id="motion" aria-pressed="false">Pause motion</button><span class="pill" id="status">Connecting</span></nav></header><div id="notice" role="status"></div><main id="hub"><div class="hero"><canvas id="core" aria-label="Animated white nexus star"></canvas><div class="hero-copy"><span class="eyebrow">YOUR SHARED INTELLIGENCE</span><h1>One brain.<br>Multiple intelligences.</h1><p>A space for your ideas, knowledge and AI collaboration.</p><button id="begin" disabled>Get started <span>→</span></button></div></div><div class="hub-agents" id="hub-agents"></div><p class="hub-foot" id="counts">Connecting to local workspace…</p></main><main id="setup" hidden><div class="setup-card"><span class="eyebrow">FIRST STEPS / CONNECTIONS</span><h1>Set up your intelligence network.</h1><p class="muted">This pilot runs in simulation mode. Live sign-in and API connections are not available yet.</p><div id="connections"></div><div class="guard"><b>$0</b><small>Additional spending · live requests blocked</small></div><button id="continue">Continue to workspace <span>→</span></button><button class="quiet" id="back">Back to hub</button></div></main><main id="workspace" hidden><aside><span class="eyebrow">YOUR SPACE</span><h2>Workspaces</h2><div id="projects"></div><form id="project-form"><label for="project-name">Create a workspace</label><input id="project-name" placeholder="Workspace name" maxlength="120" required><button>Add workspace</button></form><button class="quiet" id="integrations">Provider connections</button><div class="guard"><b>$0</b><small>Additional spend · simulation only</small><p>Live providers disabled<br>Paid fallback disabled<br>One round per session</p></div></aside><section><h1 id="title">Your workspace</h1><div id="empty" class="panel empty"><span class="eyebrow">A BLANK SLATE</span><h2>What will you create?</h2><p>Start by creating a workspace. Your conversations, ideas and decisions will live there.</p><button id="new-project">Create your first workspace</button></div><div id="project-content" hidden><p class="muted">Independent perspectives, shared decisions.</p><div class="agents" id="agents"></div><div class="panel"><h2>Brainstorm</h2><p class="muted">Template-based simulation, not model-generated responses.</p><form id="brainstorm"><textarea id="objective" placeholder="What should the team work on?" maxlength="4000" required></textarea><button id="run">Run simulation</button></form><p id="message" role="status"></p><div id="result"></div></div><div class="panel"><h2>Shared memory</h2><form id="note-form"><textarea id="note" placeholder="Save a project decision or requirement" maxlength="8000" required></textarea><button>Save note</button></form><div id="notes"></div></div><div class="panel"><h2>Session history</h2><div id="history"></div></div></div></section></main><footer>NEXUS v0.1.1 <span>Local pilot · No live model calls</span></footer></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NEXUS</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script>
+</head>
+<body>
+<div class="shell">
+<aside class="sidebar">
+  <button class="brand" id="home" title="Home"><span class="brand-orb" aria-hidden="true"></span>NEXUS</button>
+  <nav class="side-nav" aria-label="Navigation"><button class="nav-item active" id="nav-home">⌂ <span>Home</span></button><button class="nav-item new-chat" id="nav-chat" disabled>＋ <span>New chat</span></button></nav>
+  <div class="history-heading">Recent chats</div><div id="recent-chats" class="recent-chats"></div>
+  <div class="side-bottom"><button class="nav-item" id="nav-settings">⚙ <span>Settings</span></button></div>
+</aside>
+<div class="shell-main">
+<header class="topbar"><span id="page-title">Home</span><nav><span class="pill" id="status">Connecting</span></nav></header>
+<div id="notice" role="status"></div>
+<main id="hub">
+  <div class="hub-star"><canvas id="core" aria-label="Animated white nexus star"></canvas></div>
+  <div class="hub-dock"><div class="hub-grid">
+    <section class="hub-card"><div class="card-heading"><h2>AI providers</h2><button class="quiet" id="manage">Manage</button></div><div class="hub-agents" id="hub-agents"></div></section>
+    <section class="hub-card"><div class="card-heading"><h2>Usage</h2><small>Local pilot</small></div><div id="usage"></div><p class="usage-foot" id="counts">Connecting…</p></section>
+  </div><button id="begin" disabled>New conversation</button></div>
+</main>
+<main id="setup" hidden><div class="setup-card"><h1>Settings</h1><p>Manage AI connections and local preferences.</p><section class="secondary"><h2>AI connections</h2><div id="connections"></div><p class="muted">Claude Desktop MCP is pull-based; live connection status and subscription quotas are not yet available. ChatGPT and Grok use manual handoffs for now.</p></section><section class="secondary"><h2>Appearance</h2><button class="quiet" id="motion" aria-pressed="false">Pause motion</button></section><button id="continue" class="quiet">Advanced settings</button><button class="quiet" id="back">Back to home</button></div></main>
+<main id="workspace" hidden class="mainpane">
+    <div class="workspace-header"><h1 id="title">Conversation</h1><div><button id="review-link" class="quiet" hidden>Review <span id="review-count"></span></button><button class="icon-button" id="refresh-all" title="Refresh activity" aria-label="Refresh activity">↻</button></div></div>
+    <div id="empty" class="empty" hidden><p>Start a chat to create a local memory context.</p><button id="new-project">Start chat</button></div>
+    <div id="project-content" hidden>
+      <div id="chat-view" class="view">
+        <div id="stream" class="stream">
+          <div id="chat-empty" class="chat-empty"></div>
+          <section id="task-panel" aria-label="Conversation activity"><div id="tasks"></div></section>
+          <section class="review-panel" id="proposals-panel" aria-label="Memory review" hidden><div class="proposal-heading"><h2>Needs your review</h2><button type="button" class="quiet" id="refresh-proposals">Refresh</button></div><p id="proposal-status" role="status"></p><div id="proposals"></div></section>
+        </div>
+        <div class="composer-wrap"><form id="task-form" class="composer"><textarea id="task-objective" maxlength="3000" required rows="3" placeholder="Message NEXUS…" aria-label="Your prompt"></textarea><div class="composer-actions"><span class="agent-indicator">Claude · MCP queue</span><button id="task-create" type="submit" class="send-button" aria-label="Send message">↑</button></div></form><p id="task-status" role="status" class="composer-status"></p><p class="composer-hint">Claude picks up queued requests in its own app. No automatic AI calls.</p></div>
+      </div>
+      <div id="memory-view" class="view inner-view" hidden>
+        <button class="quiet" id="advanced-back">Back to advanced settings</button><h2>Shared memory</h2><p class="muted">Approved project notes inform future agent requests. Task results stay in conversation history unless you choose to remember them.</p>
+        <div id="notes"></div><details class="secondary"><summary>Reviewed suggestions</summary><div id="reviewed-proposals"></div></details><details class="secondary"><summary>Add a note manually</summary><form id="note-form"><textarea id="note" placeholder="Project decision or requirement" maxlength="8000" required></textarea><button>Save note</button></form></details>
+      </div>
+      <div id="tools-view" class="view inner-view" hidden>
+        <h2>Advanced settings</h2><p>These are optional development controls. The active context is shared with the Claude MCP configuration.</p>
+        <details class="secondary"><summary>Existing memory contexts</summary><p class="muted">Choose the context that matches your Claude MCP configuration. This does not change Claude’s configured scope.</p><div id="projects"></div><button id="toggle-project" class="quiet" aria-expanded="false">Create additional context</button><form id="project-form" hidden><input id="project-name" aria-label="Context name" maxlength="120" required><button>Create context</button></form></details>
+        <button class="quiet" id="advanced-memory">Inspect saved memory</button><button class="quiet" id="integrations">Provider connections</button>
+        <details class="secondary"><summary>Manual provider handoff</summary><div id="manual-panel"><form id="handoff-form"><div class="handoff-fields"><label>Provider<select id="handoff-provider"><option>ChatGPT</option><option>Claude</option><option>Grok</option></select></label><label>Role<input id="handoff-role" maxlength="120" value="Architect" required></label></div><label for="handoff-objective">Task or question</label><textarea id="handoff-objective" maxlength="4000" required></textarea><label class="inline-check"><input type="checkbox" id="handoff-notes"> Include recent saved project notes in prompt</label><button id="handoff-create">Prepare handoff</button></form><p id="handoff-status" role="status"></p><div id="handoffs"></div></div></details>
+        <details class="secondary"><summary>Brainstorm simulation</summary><p>Static templates only, no model calls.</p><div class="agents" id="agents"></div><form id="brainstorm"><textarea id="objective" maxlength="4000" required placeholder="Simulation objective"></textarea><button id="run">Run simulation</button></form><p id="message" role="status"></p><div id="result"></div><div id="history"></div></details>
+        <button type="button" class="quiet" id="refresh-tasks">Refresh task history</button>
+      </div>
+
+    </div>
+    <footer hidden>NEXUS v0.4.2-dev</footer>
+</main>
+</div></div></body></html>

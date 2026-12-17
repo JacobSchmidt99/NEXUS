@@ -1,7 +1,10 @@
 FROM python:3.12-slim
 WORKDIR /app
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt && useradd -u 10001 -m nexus
+COPY requirements.txt mcp_requirements.txt ./
+RUN pip install --no-cache-dir -r requirements.txt \
+    && python -m venv /opt/nexus-mcp \
+    && /opt/nexus-mcp/bin/pip install --no-cache-dir -r mcp_requirements.txt \
+    && useradd -u 10001 -m nexus
 COPY *.py ./
 USER nexus
 EXPOSE 8000
