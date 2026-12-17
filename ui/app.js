@@ -17,19 +17,115 @@ function show(id){for(const p of ['hub','setup','workspace'])$(p).hidden=p!==id;
   if(id==='hub')resizeCore();else syncMotion();
   if(id==='workspace'&&current)refreshActivity(true).catch(e=>notice(e.message));
   if(id==='setup'&&csrfToken)loadSecurity().catch(e=>notice(e.message));}
+let providers=null,authMessage='';
+function money4(v){const n=Number(v);return '$'+(Number.isFinite(n)?n.toFixed(4):'0.0000')}
+function money2(v){const n=Number(v);return '$'+(Number.isFinite(n)?n.toFixed(2):'0.00')}
+function liveProvider(){const name=providers&&providers.active&&providers.active.provider;return name==='chatgpt'||name==='xai'||name==='openai'?name:null}
+function providerReady(){return !!(providers&&providers.ready&&liveProvider())}
+function modeLabel(){const model=providers.active.model||'model';if(providers.active.provider==='chatgpt')return 'ChatGPT plan · '+model;if(providers.active.provider==='xai')return 'xAI API · '+model;return 'OpenAI API · '+model}
+function fillModels(select, models, selected){select.replaceChildren();for(const model of models||[]){const option=document.createElement('option');option.value=model.slug;option.textContent=model.display_name||model.slug;select.append(option)}if(selected)select.value=selected;select.hidden=!liveProvider()||!(models&&models.length)}
+function paintConnection(){
+  if(!providers)return;
+  const chat=providers.chatgpt||{},usage=providers.usage||{};
+  $('chatgpt-status').textContent=chat.connected?(chat.email?'Signed in as '+chat.email+'.':'Signed in.'):chat.registered?'Not connected. This installation can sign in again.':'Not connected.';
+  $('chatgpt-plan-badge').hidden=!(chat.connected&&chat.plan_usage_enabled&&providers.active.provider==='chatgpt');
+  $('chatgpt-disconnect').hidden=!chat.connected;$('chatgpt-enable').hidden=!(chat.connected&&!chat.plan_usage_enabled);$('chatgpt-connect').hidden=!!chat.connected;
+  const planMessage=chat.connected&&!chat.plan_usage_enabled?'ChatGPT plan usage is not enabled, so NEXUS will not call a model with this account. Enable plan usage, or choose an API key.':'';
+  const modelError=providers.models_error&&liveProvider()?providers.models_error[liveProvider()]||'':'';
+  $('chatgpt-error').textContent=authMessage||planMessage||modelError||'';
+  $('issuer-warning').hidden=providers.official_issuer!==false;
+  $('issuer-warning').textContent=providers.official_issuer===false?'This installation is not using the default OpenAI authorization host.':'';
+  $('xai-key-status').textContent=providers.byok.xai.configured?'Configured':'Not configured';
+  $('openai-key-status').textContent=providers.byok.openai.configured?'Configured':'Not configured';
+  $('byok-usage').textContent='API spend today '+money4(usage.daily_usd)+' of '+money2(usage.daily_cap_usd)+' · this month '+money4(usage.monthly_usd)+' · '+(usage.daily_input_tokens||0)+' in / '+(usage.daily_output_tokens||0)+' out today';
+  if(document.activeElement!==$('active-provider'))$('active-provider').value=providers.active.provider||'mcp';
+  const models=providers.models&&liveProvider()?providers.models[liveProvider()]:[];
+  fillModels($('model-picker'),models,providers.active.model);fillModels($('composer-model'),models,providers.active.model);
+  $('composer-mode').textContent=providerReady()?modeLabel():'Claude · MCP queue';
+  $('composer-hint').textContent=providerReady()?'Sends to the selected model. Approved memory is included only when checked. A reply is not saved as memory until you approve it.':'Claude picks up queued requests in its own app. No automatic AI calls.';
+}
+function applyProviderStatus(data){providers=data;renderProviders()}
 function renderProviders(){
   $('hub-agents').replaceChildren();$('connections').replaceChildren();$('usage').replaceChildren();
   const seen=taskRows.some(t=>['claimed','submitted','accepted'].includes(t.status));
-  for(const name of names){
-    const mode=name==='Claude'?(seen?'MCP activity recorded':'MCP status unverified'):'Manual handoff only';
+  const chat=providers&&providers.chatgpt||{},byok=providers&&providers.byok||{xai:{},openai:{}},active=providers&&providers.active||{provider:'mcp'};
+  const rows=[
+    ['ChatGPT',chat.connected?(chat.plan_usage_enabled&&active.provider==='chatgpt'?'Using ChatGPT plan':chat.plan_usage_enabled?'ChatGPT plan available':'Signed in · plan usage off'):'Not connected','chatgpt','◎'],
+    ['Grok',byok.xai&&byok.xai.configured?(active.provider==='xai'?'API key active':'API key saved'):'Not configured','grok','𝕏'],
+    ['OpenAI',byok.openai&&byok.openai.configured?(active.provider==='openai'?'API key active':'API key saved'):'Not configured','openai','○'],
+    ['Claude',seen?'MCP activity recorded':'MCP status unverified','claude','✳']
+  ];
+  for(const [name,mode,kind,icon] of rows){
     for(const id of ['hub-agents','connections']){
-      const card=el('div','','provider-row'),icon=el('span',name==='ChatGPT'?'◎':name==='Claude'?'✳':'𝕏','provider-icon '+name.toLowerCase()),info=el('div','','provider-info');
-      info.append(el('strong',name),el('small',mode));card.append(icon,info);$(id).append(card);
+      const card=el('div','','provider-row'),mark=el('span',icon,'provider-icon '+kind),info=el('div','','provider-info');
+      info.append(el('strong',name),el('small',mode));card.append(mark,info);$(id).append(card);
     }
-    const row=el('div','','usage-row');row.append(el('span',name),el('small','Unavailable'));$('usage').append(row);
   }
-  $('counts').textContent='$0 automated AI spend · subscription limits not exposed';
+  const usage=providers&&providers.usage||{daily_usd:'0',monthly_usd:'0',daily_cap_usd:'1.00'};
+  const plan=!!(chat.plan_usage_enabled&&active.provider==='chatgpt');
+  for(const [label,value] of [['ChatGPT plan',plan?'Using plan · $0 extra':'Not in use'],['API today',money4(usage.daily_usd)+' of '+money2(usage.daily_cap_usd)],['API month',money4(usage.monthly_usd)]]){
+    const row=el('div','','usage-row');row.append(el('span',label),el('small',value));$('usage').append(row);
+  }
+  $('counts').textContent=(plan?'Using ChatGPT plan · $0 extra · ':'')+'API '+money4(usage.daily_usd)+' of '+money2(usage.daily_cap_usd)+' today · '+money4(usage.monthly_usd)+' this month';
+  paintConnection();
 }
+function allowAuthorize(url, host){try{const parsed=new URL(url);return parsed.protocol==='https:'&&parsed.hostname===host&&!parsed.username&&!parsed.password}catch(e){return false}}
+async function loadProviders(){applyProviderStatus(await api('/providers'))}
+async function startChatGPT(purpose){
+  authMessage='';
+  try{
+    const data=await api('/auth/chatgpt/start',{purpose});
+    if(!allowAuthorize(data.authorize_url, providers&&providers.authorize_host)){$('chatgpt-error').textContent='The sign-in URL was rejected.';return}
+    location.assign(data.authorize_url);
+  }catch(e){$('chatgpt-error').textContent=e.message}
+}
+async function saveKey(provider, value){applyProviderStatus(await api('/providers/byok',{provider,api_key:value}))}
+async function saveActive(provider, model){applyProviderStatus(await api('/providers/active',{provider,model:model||null}))}
+function readAuthResult(){
+  let params;try{params=new URLSearchParams(location.search)}catch(e){return}
+  const flag=params.get('chatgpt');if(!flag)return;
+  const reasons={plan_off:'Signed in, but ChatGPT plan usage is not enabled. Allow it on the consent screen, or use your own API key.',denied:'Sign-in was cancelled. Continue with ChatGPT to try again.',state:'That sign-in attempt did not match. Start again.',incomplete:'ChatGPT did not return a client registration. Start again. The saved host id will be reused.',exchange:'Token exchange failed. The client registration was kept. Start sign-in again.',identity:'The ID token could not be verified. No session was stored. Start again.'};
+  if(flag==='connected')notice('Signed in with ChatGPT.');else authMessage=reasons[flag]||'ChatGPT sign-in did not finish.';
+  try{history.replaceState(null,'',location.pathname)}catch(e){}
+}
+function usageLabel(turn){const usage=turn.usage||{};const cost=usage.billing==='chatgpt_plan'?'$0 extra':usage.estimated_usd!=null?'$'+Number(usage.estimated_usd).toFixed(4)+' estimated':'';return (usage.input_tokens||0)+' in / '+(usage.output_tokens||0)+' out'+(cost?' · '+cost:'')}
+function renderChat(rows){
+  const root=$('chat-log');root.replaceChildren();
+  for(const turn of rows){
+    const card=el('article','','task-card'),who=turn.provider==='chatgpt'?'ChatGPT plan':turn.provider==='xai'?'xAI':'OpenAI';
+    card.append(el('div',turn.prompt,'task-user'));
+    const meta=el('div','','task-meta');meta.append(el('span',who+' · '+turn.model),el('span',usageLabel(turn),'task-state'));
+    const answer=el('div','','entry');answer.append(el('strong',who),el('div',turn.response||'The model completed with no text.'));
+    card.append(meta,answer);
+    if(turn.response){const propose=el('button','Propose memory note','quiet');propose.type='button';propose.onclick=()=>proposeTurn(turn.id);card.append(propose)}
+    root.append(card);
+  }
+  updateReview();
+}
+async function loadChat(){const id=current;if(!id){$('chat-log').replaceChildren();return}const rows=await api('/projects/'+id+'/chat');if(id!==current)return;renderChat(rows)}
+async function proposeTurn(turnId){const id=current;try{await api('/projects/'+id+'/chat/'+turnId+'/propose',{});if(id===current){$('task-status').textContent='Memory suggestion added. Approve it before it becomes saved memory.';await loadProposals(true)}}catch(e){if(id===current)$('task-status').textContent=e.message}}
+async function sendLive(){
+  const id=current,prompt=$('task-objective').value.trim();if(!prompt)return;
+  taskBusy=true;$('task-create').disabled=true;$('task-status').textContent='Contacting the selected model…';
+  try{
+    await api('/projects/'+id+'/chat',{prompt,include_notes:!!$('include-memory').checked,model:providers.active.model||null});
+    if(id!==current)return;
+    $('task-objective').value='';$('task-status').textContent='Reply saved locally.';
+    try{await loadChat()}catch(e){$('task-status').textContent=e.message}
+    try{await loadProviders()}catch(e){}
+    $('stream').scrollTop=$('stream').scrollHeight;
+  }catch(e){if(id===current)$('task-status').textContent=e.message}
+  finally{taskBusy=false;$('task-create').disabled=false}
+}
+$('chatgpt-connect').onclick=()=>startChatGPT('signin');
+$('chatgpt-enable').onclick=()=>startChatGPT('enable_plan');
+$('chatgpt-disconnect').onclick=async()=>{try{const data=await api('/auth/chatgpt/disconnect',{});authMessage=data.revocation_confirmed?'Disconnected.':'Disconnected on this machine. Remote revocation was not confirmed. You can also disconnect NEXUS in ChatGPT settings.';applyProviderStatus(data)}catch(e){$('chatgpt-error').textContent=e.message}};
+$('xai-key-form').onsubmit=async e=>{e.preventDefault();try{await saveKey('xai',$('xai-key').value);$('xai-key').value=''}catch(err){notice(err.message)}};
+$('openai-key-form').onsubmit=async e=>{e.preventDefault();try{await saveKey('openai',$('openai-key').value);$('openai-key').value=''}catch(err){notice(err.message)}};
+$('xai-key-clear').onclick=()=>saveKey('xai','').then(()=>{$('xai-key').value=''}).catch(e=>notice(e.message));
+$('openai-key-clear').onclick=()=>saveKey('openai','').then(()=>{$('openai-key').value=''}).catch(e=>notice(e.message));
+$('active-provider').onchange=async()=>{try{await saveActive($('active-provider').value,null)}catch(e){notice(e.message);$('active-provider').value=(providers&&providers.active.provider)||'mcp'}};
+$('model-picker').onchange=$('composer-model').onchange=async function(){if(!liveProvider())return;const previous=providers.active.model||'';try{await saveActive(liveProvider(),this.value)}catch(e){notice(e.message);this.value=previous}};
 for(const name of names){const a=el('div','','agent'),l=el('label',''),c=document.createElement('input');c.type='checkbox';c.checked=true;c.value=name;l.append(c,el('b',name));a.append(l,el('small','Simulation only'));$('agents').append(a)}
 async function newChat(){
   if(!ready||creatingContext)return;
@@ -47,8 +143,8 @@ function closeProjectForm(){$('project-form').hidden=true;$('toggle-project').se
 function switchView(view){for(const name of ['chat','memory','tools'])$(name+'-view').hidden=name!==view;for(const button of document.querySelectorAll('[data-view]'))button.classList.toggle('active',button.dataset.view===view);if(view==='chat')refreshActivity(true).catch(e=>notice(e.message));}
 for(const button of document.querySelectorAll('[data-view]'))button.onclick=()=>switchView(button.dataset.view);
 $('review-link').onclick=()=>{taskFilter='all';switchView('chat');applyTaskFilter();const pending=document.querySelector('.needs-review')||$('proposals-panel');pending.scrollIntoView({block:'center',behavior:'smooth'})};$('refresh-all').onclick=()=>refreshActivity(true).catch(e=>notice(e.message));
-async function loadProjects(){projects=await api('/projects');if(!projects.some(p=>p.id===current)){try{current=localStorage.getItem('nexus-context')}catch{}if(!projects.some(p=>p.id===current))current=projects[0]?.id??null;}renderProjects();await history();await loadHandoffs();await loadProposals();await loadTasks()}
-function renderProjects(){$('projects').replaceChildren();if(!projects.length)$('projects').append(el('small','No workspaces yet'));for(const p of projects){const b=el('button',p.name,'project'+(p.id===current?' selected':''));b.onclick=async()=>{current=p.id;taskRows=[];taskFilter='all';taskSignature='';proposalSignature='';try{localStorage.setItem('nexus-context',current)}catch{}renderProjects();renderRecent();$('result').replaceChildren();$('handoffs').replaceChildren();$('proposals').replaceChildren();$('tasks').replaceChildren();$('task-status').textContent='';$('task-objective').value='';$('proposal-status').textContent='';$('handoff-status').textContent='';$('handoff-objective').value='';$('handoff-notes').checked=false;message('');try{await history();await loadHandoffs();await loadProposals();await loadTasks()}catch(e){notice(e.message)}};$('projects').append(b)}$('title').textContent='Conversation';$('empty').hidden=!!current;$('project-content').hidden=!current;renderProviders()}
+async function loadProjects(){projects=await api('/projects');if(!projects.some(p=>p.id===current)){try{current=localStorage.getItem('nexus-context')}catch{}if(!projects.some(p=>p.id===current))current=projects[0]?.id??null;}renderProjects();await history();await loadHandoffs();await loadProposals();await loadTasks();await loadChat()}
+function renderProjects(){$('projects').replaceChildren();if(!projects.length)$('projects').append(el('small','No workspaces yet'));for(const p of projects){const b=el('button',p.name,'project'+(p.id===current?' selected':''));b.onclick=async()=>{current=p.id;taskRows=[];taskFilter='all';taskSignature='';proposalSignature='';try{localStorage.setItem('nexus-context',current)}catch{}renderProjects();renderRecent();$('result').replaceChildren();$('handoffs').replaceChildren();$('proposals').replaceChildren();$('tasks').replaceChildren();$('chat-log').replaceChildren();$('task-status').textContent='';$('task-objective').value='';$('proposal-status').textContent='';$('handoff-status').textContent='';$('handoff-objective').value='';$('handoff-notes').checked=false;message('');try{await history();await loadHandoffs();await loadProposals();await loadTasks();await loadChat()}catch(e){notice(e.message)}};$('projects').append(b)}$('title').textContent='Conversation';$('empty').hidden=!!current;$('project-content').hidden=!current;renderProviders()}
 async function history(){$('notes').replaceChildren();$('history').replaceChildren();if(!current)return;const id=current,d=await api('/projects/'+id+'/history');if(id!==current)return;$('notes').replaceChildren();$('history').replaceChildren();for(const n of d.notes)entry($('notes'),new Date(n.created_at).toLocaleString(),n.body);for(const s of d.sessions){const details=document.createElement('details');details.className='entry';details.append(el('summary',s.objective));for(const a of s.result.responses)entry(details,a.agent,a.text);entry(details,'Consensus',s.result.consensus);$('history').append(details)}if(!d.notes.length)$('notes').append(el('small','No saved memories yet.'));if(!d.sessions.length)$('history').append(el('small','No sessions yet.'))}
 $('project-form').onsubmit=async e=>{e.preventDefault();if(!ready)return;try{notice('');const p=await api('/projects',{name:$('project-name').value});current=p.id;taskFilter='all';try{localStorage.setItem('nexus-context',current)}catch{}$('project-name').value='';$('task-objective').value='';closeProjectForm();$('result').replaceChildren();message('');await loadProjects()}catch(e){notice(e.message)}};
 $('note-form').onsubmit=async e=>{e.preventDefault();if(!current)return;try{notice('');await api('/projects/'+current+'/notes',{body:$('note').value});$('note').value='';await history()}catch(e){notice(e.message)}};
@@ -56,7 +152,7 @@ $('brainstorm').onsubmit=async e=>{e.preventDefault();if(!current||busy)return;c
 // Manual provider handoffs: explicit user transfer only.
 const roles={ChatGPT:'Architect',Claude:'Engineer',Grok:'Researcher'};
 $('handoff-provider').onchange=()=>{$('handoff-role').value=roles[$('handoff-provider').value]};
-const providers={ChatGPT:'https://chatgpt.com/',Claude:'https://claude.ai/',Grok:'https://grok.com/'};
+const providerLinks={ChatGPT:'https://chatgpt.com/',Claude:'https://claude.ai/',Grok:'https://grok.com/'};
 let handoffBusy=false;
 async function loadHandoffs(){
   const id=current;
@@ -72,7 +168,7 @@ async function loadHandoffs(){
     card.append(prompt);
     const actions=el('div','','handoff-actions');
     const copy=el('button','Copy prompt','quiet');copy.type='button';copy.onclick=async()=>{try{await navigator.clipboard.writeText(h.prompt);copy.textContent='Copied'}catch{prompt.focus();prompt.select();copy.textContent='Select and copy manually'}};
-    const link=el('a','Open '+h.provider,'provider-link');link.href=providers[h.provider];link.target='_blank';link.rel='noopener noreferrer';
+    const link=el('a','Open '+h.provider,'provider-link');link.href=providerLinks[h.provider];link.target='_blank';link.rel='noopener noreferrer';
     actions.append(copy,link);card.append(actions);
     if(h.response){
       entry(card,'User-imported response · '+new Date(h.completed_at).toLocaleString(),h.response);
@@ -112,7 +208,7 @@ function updateReview(){
   $('review-count').textContent=pendingTasks+pendingProposals;
   $('review-link').hidden=!(pendingTasks+pendingProposals);
   $('proposals-panel').hidden=!pendingProposals;
-  $('chat-empty').hidden=taskCount>0||pendingProposals>0;
+  $('chat-empty').hidden=taskCount>0||pendingProposals>0||$('chat-log').children.length>0;
 }
 async function loadProposals(force=false){
   const id=current;if(!id){$('proposals').replaceChildren();return}
@@ -175,6 +271,8 @@ async function loadTasks(force=false){
 }
 $('task-form').onsubmit=async e=>{
   e.preventDefault();if(!current||taskBusy)return;const id=current,objective=$('task-objective').value.trim();if(!objective)return;
+  if(providerReady()){await sendLive();return}
+  if(liveProvider()){$('task-status').textContent=$('chatgpt-error').textContent||'The selected provider is not ready. Nothing was sent.';return}
   const title=objective.replace(/\s+/g,' ').slice(0,116);
   taskBusy=true;$('task-create').disabled=true;
   try{const task=await api('/projects/'+id+'/tasks',{title,objective,assignee:'Claude'});
@@ -196,10 +294,11 @@ function drawCore(){if(!ctx||!w||!h)return;ctx.clearRect(0,0,w,h);ctx.fillStyle=
 function tick(ms){frame=0;if(paused||document.hidden||$('hub').hidden){last=0;return}if(!last||ms-last>=33){t+=last?Math.min((ms-last)/1000,.1)*.55:0;last=ms;drawCore()}frame=requestAnimationFrame(tick)}function syncMotion(){if(frame)cancelAnimationFrame(frame);frame=0;last=0;$('motion').textContent=paused?'Resume motion':'Pause motion';$('motion').setAttribute('aria-pressed',String(paused));if(!paused&&!document.hidden&&!$('hub').hidden)frame=requestAnimationFrame(tick)}function resizeCore(){if($('hub').hidden)return;w=canvas.clientWidth;h=canvas.clientHeight;const dpr=Math.min(devicePixelRatio||1,1.5);canvas.width=w*dpr;canvas.height=h*dpr;ctx?.setTransform(dpr,0,0,dpr,0,0);drawCore();syncMotion()}
 $('motion').onclick=()=>{paused=!paused;try{localStorage.setItem('nexus-motion',paused?'paused':'playing')}catch{}syncMotion()};document.addEventListener('visibilitychange',syncMotion);new ResizeObserver(resizeCore).observe(canvas);preference.addEventListener('change',e=>{if(e.matches){paused=true;syncMotion()}});resizeCore();
 let authBusy=false;
+async function enterApp(me){showSignedIn(me);await api('/health');try{await loadProviders()}catch(e){notice(e.message)}readAuthResult();await loadProjects();ready=true;$('begin').disabled=false;$('nav-chat').disabled=false;$('status').textContent='Local engine ready';show('hub')}
 $('auth-toggle').onclick=()=>{authMode=authMode==='login'?'signup':'login';$('auth-submit').textContent=authMode==='login'?'Sign in':'Create account';$('auth-toggle').textContent=authMode==='login'?'Create an account':'Already have an account? Sign in';$('auth-copy').textContent=authMode==='login'?'Sign in to your workspace.':'Create an account on this NEXUS server.';$('auth-password').setAttribute('autocomplete',authMode==='login'?'current-password':'new-password');$('auth-error').textContent=''};
-$('auth-form').onsubmit=async e=>{e.preventDefault();if(authBusy)return;authBusy=true;$('auth-error').textContent='';$('auth-submit').disabled=true;try{const me=await authCall(authMode==='login'?'/login':'/signup',{email:$('auth-email').value,password:$('auth-password').value});showSignedIn(me);await api('/health');await loadProjects();ready=true;$('begin').disabled=false;$('nav-chat').disabled=false;$('status').textContent='Local engine ready';show('hub')}catch(err){$('auth-error').textContent=err.message}finally{authBusy=false;$('auth-submit').disabled=false}};
+$('auth-form').onsubmit=async e=>{e.preventDefault();if(authBusy)return;authBusy=true;$('auth-error').textContent='';$('auth-submit').disabled=true;try{await enterApp(await authCall(authMode==='login'?'/login':'/signup',{email:$('auth-email').value,password:$('auth-password').value}))}catch(err){$('auth-error').textContent=err.message}finally{authBusy=false;$('auth-submit').disabled=false}};
 $('sign-out').onclick=async()=>{try{await authCall('/logout',{});showSignedOut()}catch(e){notice(e.message)}};
 $('mcp-token-form').onsubmit=async e=>{e.preventDefault();try{notice('');const created=await api('/mcp-tokens',{name:$('mcp-token-name').value});$('mcp-token-name').value='';$('mcp-token-once').hidden=false;$('mcp-token-once').value=created.token;await loadSecurity()}catch(err){notice(err.message)}};
 $('secret-form').onsubmit=async e=>{e.preventDefault();try{notice('');await api('/secrets/'+$('secret-kind').value,{value:$('secret-value').value});$('secret-value').value='';await loadSecurity()}catch(err){notice(err.message)}};
 $('secret-clear').onclick=async()=>{try{notice('');await api('/secrets/'+$('secret-kind').value+'/delete',{});$('secret-value').value='';await loadSecurity()}catch(err){notice(err.message)}};
-(async()=>{try{const me=await authCall('/me');showSignedIn(me);await api('/health');await loadProjects();ready=true;$('begin').disabled=false;$('nav-chat').disabled=false;$('status').textContent='Local engine ready'}catch(e){showSignedOut();if(!String(e.message||'').startsWith('Sign in required')){$('status').textContent='Connection unavailable';notice('Local backend unavailable. Start the stack and refresh. '+e.message)}}})();
+(async()=>{try{await enterApp(await authCall('/me'))}catch(e){showSignedOut();if(!String(e.message||'').startsWith('Sign in required')){$('status').textContent='Connection unavailable';notice('Local backend unavailable. Start the stack and refresh. '+e.message)}}})();

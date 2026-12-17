@@ -29,6 +29,8 @@ OWNED_TABLES = (
     'memory_proposals',
     'tasks',
     'task_submissions',
+    'chat_turns',
+    'provider_usage',
 )
 
 

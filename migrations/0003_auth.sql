@@ -168,6 +168,38 @@ CREATE INDEX IF NOT EXISTS memory_proposals_user_idx ON memory_proposals (user_i
 CREATE INDEX IF NOT EXISTS tasks_user_project_idx ON tasks (user_id, project_id, status, created_at);
 CREATE INDEX IF NOT EXISTS task_submissions_user_idx ON task_submissions (user_id, task_id);
 
+CREATE TABLE IF NOT EXISTS chat_turns (
+  id uuid PRIMARY KEY,
+  project_id uuid NOT NULL REFERENCES projects(id),
+  provider text NOT NULL,
+  model text NOT NULL,
+  prompt text NOT NULL,
+  response text NOT NULL,
+  usage jsonb NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS chat_turns_project_idx ON chat_turns (project_id, created_at);
+
+CREATE TABLE IF NOT EXISTS provider_usage (
+  id uuid PRIMARY KEY,
+  project_id uuid REFERENCES projects(id),
+  provider text NOT NULL,
+  billing text NOT NULL CHECK (billing IN ('byok', 'chatgpt_plan')),
+  model text NOT NULL,
+  input_tokens integer NOT NULL DEFAULT 0,
+  output_tokens integer NOT NULL DEFAULT 0,
+  estimated_usd numeric(14,6) NOT NULL DEFAULT 0,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS provider_usage_created_idx ON provider_usage (created_at);
+
+ALTER TABLE chat_turns ADD COLUMN IF NOT EXISTS user_id uuid REFERENCES users(id);
+ALTER TABLE provider_usage ADD COLUMN IF NOT EXISTS user_id uuid REFERENCES users(id);
+CREATE INDEX IF NOT EXISTS chat_turns_user_idx ON chat_turns (user_id, project_id, created_at);
+CREATE INDEX IF NOT EXISTS provider_usage_user_idx ON provider_usage (user_id, created_at);
+
 COMMENT ON TABLE projects IS 'User-owned workspaces.';
 COMMENT ON TABLE notes IS 'User-owned memory notes.';
 COMMENT ON TABLE memory_proposals IS 'User-owned memory proposals.';

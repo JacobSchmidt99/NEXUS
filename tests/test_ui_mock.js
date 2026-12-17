@@ -10,23 +10,31 @@ class Element{
 const ids={};for(const m of html.matchAll(/id="([^"]+)"/g)){assert(!ids[m[1]],'duplicate ID');ids[m[1]]=new Element();}
 for(const m of js.matchAll(/\$\('([^']+)'\)/g))assert(ids[m[1]],'missing ID '+m[1]);
 const nav=[];
-const project='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',now='2026-12-16T04:50:00Z', tasks=[],notes=[],proposals=[],calls=[];
+const project='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',now='2026-12-16T04:50:00Z', tasks=[],notes=[],proposals=[],calls=[],turns=[];
+let providerState={active:{provider:'mcp',model:null},ready:true,disconnected:true,official_issuer:true,authorize_host:'auth.openai.com',manage_usage_url:'https://chatgpt.com/#settings',chatgpt:{registered:false,connected:false,email:null,plan_usage_enabled:false,sharing:false,models:[]},byok:{xai:{configured:false},openai:{configured:false}},models:{chatgpt:[],xai:[{slug:'grok-4.7',display_name:'grok-4.7'}],openai:[]},models_error:{chatgpt:null,xai:null,openai:null},usage:{daily_usd:'0',monthly_usd:'0',daily_cap_usd:'1.00',daily_input_tokens:0,daily_output_tokens:0,monthly_input_tokens:0,monthly_output_tokens:0,plan_daily_input_tokens:0,plan_daily_output_tokens:0},max_output_tokens:1024,revocation_confirmed:true};
 const fetch=async (url,opts={})=>{const method=opts.method||'GET',data=opts.body?JSON.parse(opts.body):null;calls.push({url,method,data,headers:opts.headers||{}});let out;
  if(url==='/auth/me')out={id:'user',email:'owner@example.com',csrf_token:'csrf-test'};
  else if(url==='/api/health')out={status:'ok'};
  else if(url==='/api/mcp-tokens')out=[];
  else if(url==='/api/secrets')out=[];
+ else if(url==='/api/providers'||url.startsWith('/api/providers?'))out=providerState;
+ else if(url==='/api/auth/chatgpt/start')out={authorize_url:'https://auth.openai.com/api/accounts/authorize?client_id=dynamic_agent_client'};
+ else if(url==='/api/auth/chatgpt/disconnect')out=providerState;
+ else if(url==='/api/providers/byok'||url==='/api/providers/active')out=providerState;
  else if(url==='/api/projects')out=[{id:project,name:'NEXUS Development'}];
  else if(url.endsWith('/history'))out={notes,sessions:[]};
  else if(url.endsWith('/handoffs'))out=[];
  else if(url.endsWith('/proposals'))out=proposals;
+ else if(url.endsWith('/propose')){proposals.push({id:'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee',status:'pending',source:'NEXUS chat',body:'model reply',created_at:now});out=proposals.at(-1)}
+ else if(url.endsWith('/chat')&&method==='POST'){out={id:'dddddddd-dddd-dddd-dddd-dddddddddddd',prompt:data.prompt,response:'model reply',provider:'chatgpt',model:'gpt-test',usage:{input_tokens:3,output_tokens:2,estimated_usd:'0',billing:'chatgpt_plan'},created_at:now};turns.splice(0,turns.length,out)}
+ else if(url.endsWith('/chat'))out=turns;
  else if(url.endsWith('/tasks')&&method==='POST'){out={id:'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',status:'queued',created_at:now,submissions:[],...data};tasks.push(out)}
  else if(url.endsWith('/tasks'))out=tasks;
  else if(url.includes('/tasks/')&&url.endsWith('/review')){tasks[0].status='accepted';tasks[0].submissions[0].status='accepted';if(data.remember)notes.push({body:'remembered result',created_at:now});out=tasks[0]}
  else throw Error('unexpected route '+url);
  return {ok:true,json:async()=>JSON.parse(JSON.stringify(out))};
 };
-const ctx={document:{getElementById:id=>ids[id],createElement:tag=>new Element(tag),querySelectorAll:()=>nav,querySelector:()=>null,addEventListener(){},hidden:false},fetch,navigator:{clipboard:{writeText:async()=>{}}},window:{confirm:()=>true},localStorage:{getItem:()=>null,setItem(){}},matchMedia:()=>({matches:false,addEventListener(){}}),ResizeObserver:class{observe(){}},requestAnimationFrame:()=>1,cancelAnimationFrame(){},setInterval(){},devicePixelRatio:1,console};
+const ctx={document:{getElementById:id=>ids[id],createElement:tag=>new Element(tag),querySelectorAll:()=>nav,querySelector:()=>null,addEventListener(){},hidden:false},fetch,navigator:{clipboard:{writeText:async()=>{}}},window:{confirm:()=>true},localStorage:{getItem:()=>null,setItem(){}},location:{search:'',pathname:'/',assign(url){this.assigned=url}},history:{replaceState(){}},URL,URLSearchParams,matchMedia:()=>({matches:false,addEventListener(){}}),ResizeObserver:class{observe(){}},requestAnimationFrame:()=>1,cancelAnimationFrame(){},setInterval(){},devicePixelRatio:1,console};
 vm.createContext(ctx);vm.runInContext(js,ctx);
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 function find(root,text){if(root.textContent===text)return root;for(const child of root.children){const f=find(child,text);if(f)return f}}
@@ -64,9 +72,19 @@ function boot(fetchImpl){
  assert(calls.some(x=>x.data?.remember===true));
  ids['nav-settings'].onclick();assert.equal(ids.setup.hidden,false);ids.continue.onclick();await flush();assert.equal(ids['tools-view'].hidden,false);ids['advanced-memory'].onclick();assert.equal(ids['memory-view'].hidden,false);
  assert.equal(ids['chat-view'].hidden,true);
- ids['advanced-back'].onclick();assert.equal(ids['tools-view'].hidden,false);ids['nav-home'].onclick();assert.equal(ids.hub.hidden,false);assert.equal(ids['hub-agents'].children.length,3);assert.equal(ids.usage.children.length,3);assert(ids.counts.textContent.includes('$0 automated AI spend'));
+ ids['advanced-back'].onclick();assert.equal(ids['tools-view'].hidden,false);ids['nav-home'].onclick();assert.equal(ids.hub.hidden,false);assert.equal(ids['hub-agents'].children.length,4);assert.equal(ids.usage.children.length,3);assert(ids.counts.textContent.includes('$0.0000'));assert(ids.counts.textContent.includes('$1.00'));assert(ids.counts.textContent.includes('API '));assert(html.includes('>Continue with ChatGPT</button>'));assert(html.includes('https://chatgpt.com/#settings'));assert(html.includes('Using ChatGPT plan'));assert.equal(ids['chatgpt-plan-badge'].hidden,true);
  assert.equal(ids['settings-email'].textContent,'owner@example.com');
- console.log('Mock DOM: new chat, history selection, MCP task queue, result review, memory approval, settings navigation, and honest usage display passed.');
+ assert.equal(ids['account-email'].textContent,'owner@example.com');
+ await ids['chatgpt-connect'].onclick();await flush();assert.equal(ctx.location.assigned,'https://auth.openai.com/api/accounts/authorize?client_id=dynamic_agent_client');
+ providerState={...providerState,active:{provider:'chatgpt',model:'gpt-test'},ready:true,disconnected:false,chatgpt:{registered:true,connected:true,email:'owner@example.com',plan_usage_enabled:true,sharing:true,models:[{slug:'gpt-test',display_name:'GPT Test'}]},models:{...providerState.models,chatgpt:[{slug:'gpt-test',display_name:'GPT Test'}]}};
+ ctx.applyProviderStatus(providerState);
+ assert.equal(ids['chatgpt-plan-badge'].hidden,false);assert(ids['chatgpt-status'].textContent.includes('owner@example.com'));assert(ids['composer-mode'].textContent.includes('ChatGPT plan'));
+ ids['include-memory'].checked=true;ids['task-objective'].value='Hello model';await ids['task-form'].onsubmit({preventDefault(){}});await flush();
+ assert(calls.some(x=>x.url.endsWith('/chat')&&x.method==='POST'&&x.data.include_notes===true&&x.data.prompt==='Hello model'));
+ assert.equal(tasks.length,1,'A connected prompt must not also queue an MCP task');
+ const propose=find(ids['chat-log'],'Propose memory note');assert(propose);await propose.onclick();await flush();
+ assert(calls.some(x=>x.url.endsWith('/propose')&&x.method==='POST'));
+ console.log('Mock DOM: new chat, history selection, MCP task queue, result review, memory approval, settings navigation, ChatGPT sign-in, live reply, and honest usage display passed.');
  const signedOut=boot(async url=>{
   if(url==='/auth/me')return {ok:false,status:401,json:async()=>({detail:'Sign in required.'})};
   throw Error('unexpected signed-out route '+url);

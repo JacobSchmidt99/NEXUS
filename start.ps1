@@ -52,5 +52,6 @@ if (-not (Get-EnvValue 'NEXUS_MASTER_KEY')) {
 }
 docker compose up -d --build
 if ($LASTEXITCODE -ne 0) { throw 'Docker Compose failed. Check Docker Desktop and the output above.' }
-Write-Host 'Dashboard: http://localhost:3000'
-Write-Host 'Stack: db, core, and ui. Create an account in the browser. Nothing is seeded.'
+Write-Host 'Dashboard: http://127.0.0.1:3000'
+Write-Host 'Create an account in the browser. ChatGPT sign-in uses that loopback address.'
+Write-Host 'Stack: db, core, and ui. Nothing is seeded.'

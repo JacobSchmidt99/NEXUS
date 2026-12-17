@@ -8,6 +8,7 @@ from cryptography.fernet import Fernet, InvalidToken
 
 SECRET_KINDS = ('chatgpt_oauth', 'openai_api_key', 'xai_api_key')
 MAX_SECRET = 8192
+MAX_BLOB = 200000
 
 
 def fernet():
@@ -24,6 +25,13 @@ def encrypt_secret(plaintext):
     if not value or len(value) > MAX_SECRET or '\x00' in value:
         raise ValueError('Secret must be 1–8192 characters.')
     return fernet().encrypt(value.encode()).decode()
+
+
+def encrypt_blob(plaintext):
+    """Encrypt a larger JSON document, such as a ChatGPT connection."""
+    if not isinstance(plaintext, str) or not plaintext or len(plaintext) > MAX_BLOB or '\x00' in plaintext:
+        raise ValueError('Secret is too large.')
+    return fernet().encrypt(plaintext.encode()).decode()
 
 
 def decrypt_secret(ciphertext):

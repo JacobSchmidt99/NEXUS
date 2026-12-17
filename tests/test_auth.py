@@ -339,3 +339,27 @@ class TestAuthDatabase(unittest.TestCase):
         self.assertEqual(renamed['objective'], 'old objective')
         self.assertIn('token_hash', columns)
         self.assertNotIn('objective', columns)
+
+    def test_provider_keys_are_encrypted_per_user(self):
+        owner, _token = self.signup('provider-a@example.com')
+        secret = 'xai-secret-value'
+        saved = self.post('/api/providers/byok', {'provider': 'xai', 'api_key': secret}, owner['csrf_token'])
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertNotIn(secret, saved.text)
+        self.assertTrue(saved.json()['byok']['xai']['configured'])
+        with db() as conn:
+            row = conn.execute(
+                "SELECT ciphertext FROM user_secrets WHERE user_id=%s AND kind='chatgpt_oauth'",
+                (owner['id'],),
+            ).fetchone()
+        self.assertIsNotNone(row)
+        self.assertNotIn(secret, row['ciphertext'])
+        owner_cookie = client.cookies.get('nexus_session')
+        other, _other = self.signup('provider-b@example.com')
+        other_view = client.get('/api/providers')
+        self.assertEqual(other_view.status_code, 200, other_view.text)
+        self.assertFalse(other_view.json()['byok']['xai']['configured'])
+        self.use(owner_cookie, owner['csrf_token'])
+        again = client.get('/api/providers')
+        self.assertTrue(again.json()['byok']['xai']['configured'])
+        self.assertNotIn(secret, again.text)

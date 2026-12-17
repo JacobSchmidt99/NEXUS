@@ -23,9 +23,13 @@ services:
       NEXUS_MASTER_KEY: ${NEXUS_MASTER_KEY:?Run start.ps1 first}
       NEXUS_SECURE_COOKIES: ${NEXUS_SECURE_COOKIES:-}
       NEXUS_PUBLIC_ORIGIN: ${NEXUS_PUBLIC_ORIGIN:-}
+      NEXUS_CHATGPT_REDIRECT_URI: ${NEXUS_CHATGPT_REDIRECT_URI:-http://127.0.0.1:3000/api/auth/chatgpt/callback}
+      NEXUS_BYOK_DAILY_USD_CAP: ${NEXUS_BYOK_DAILY_USD_CAP:-1.00}
+      NEXUS_MAX_OUTPUT_TOKENS: ${NEXUS_MAX_OUTPUT_TOKENS:-1024}
     depends_on:
       db: {condition: service_healthy}
-    networks: [private]
+    # private reaches db and ui. egress is only for explicit ChatGPT sign-in and owner-selected model calls.
+    networks: [private, egress]
     restart: unless-stopped
   ui:
     build: ./ui
@@ -37,6 +41,8 @@ networks:
   private:
     internal: true
   localhost_access:
+    driver: bridge
+  egress:
     driver: bridge
 volumes:
   db_data:
