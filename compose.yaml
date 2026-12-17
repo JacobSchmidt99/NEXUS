@@ -15,9 +15,14 @@ services:
     networks: [private]
     restart: unless-stopped
   core:
-    build: ./core
+    build:
+      context: .
+      dockerfile: core/Dockerfile
     environment:
       DB_PASSWORD: ${DB_PASSWORD}
+      NEXUS_MASTER_KEY: ${NEXUS_MASTER_KEY:?Run start.ps1 first}
+      NEXUS_SECURE_COOKIES: ${NEXUS_SECURE_COOKIES:-}
+      NEXUS_PUBLIC_ORIGIN: ${NEXUS_PUBLIC_ORIGIN:-}
     depends_on:
       db: {condition: service_healthy}
     networks: [private]

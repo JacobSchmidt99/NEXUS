@@ -2,13 +2,15 @@ param([switch]$AllowProposals, [switch]$AllowTasks)
 $ErrorActionPreference = 'Stop'
 # Outputs a config entry only. Does not change Claude settings or contact a provider.
 $docker = (Get-Command docker.exe -ErrorAction Stop).Source
-$projects = Invoke-RestMethod -Uri 'http://127.0.0.1:3000/api/projects'
-$projects = @($projects)
-if ($projects.Count -eq 0) { throw 'Create a NEXUS workspace first.' }
-for ($i=0; $i -lt $projects.Count; $i++) { Write-Host "$($i+1). $($projects[$i].name)" }
+$containers = @(docker ps --filter name=nexus-db --format '{{.Names}}')
+if (-not $containers -or -not $containers[0]) { throw 'Start NEXUS with start.ps1 before configuring Claude.' }
+$rows = @(docker exec $containers[0] psql -U nexus -d nexus -At -F '|' -c "SELECT coalesce(u.email,'(unclaimed)'), p.name, p.id FROM projects p LEFT JOIN users u ON u.id = p.user_id ORDER BY p.created_at, p.id")
+$rows = @($rows | Where-Object { $_ -and $_.Trim() })
+if ($rows.Count -eq 0) { throw 'Create a NEXUS workspace first.' }
+for ($i=0; $i -lt $rows.Count; $i++) { $parts = $rows[$i].Split('|'); Write-Host "$($i+1). $($parts[1]) ($($parts[0]))" }
 $choice = 0
-if (-not [int]::TryParse((Read-Host 'Choose one workspace to connect to Claude'), [ref]$choice) -or $choice -lt 1 -or $choice -gt $projects.Count) { throw 'Invalid selection.' }
-$id = [Guid]::Parse($projects[$choice-1].id).ToString()
+if (-not [int]::TryParse((Read-Host 'Choose one workspace to connect to Claude'), [ref]$choice) -or $choice -lt 1 -or $choice -gt $rows.Count) { throw 'Invalid selection.' }
+$id = [Guid]::Parse($rows[$choice-1].Split('|')[2].Trim()).ToString()
 $serverArgs = @('exec','-i','-e',"NEXUS_MCP_PROJECT_ID=$id")
 if ($AllowProposals) {
     $serverArgs += @('-e','NEXUS_MCP_ALLOW_PROPOSALS=1')

@@ -1,6 +1,6 @@
 # v0.3 MCP connectivity preview (read-only)
 
-Native Claude Desktop or another compatible local MCP host can access a single user-selected NEXUS workspace through the official MCP SDK over STDIO. This is **inbound** native-client interaction, not subscription automation. NEXUS does not sign into Claude, request model completions, or hold provider credentials. Claude uses its own ordinary plan and may send retrieved notes to its cloud model; inspect notes and select a non-sensitive workspace first. Disable provider overage billing if required.
+Native Claude Desktop or another compatible local MCP host can access a single user-selected NEXUS workspace through the official MCP SDK over STDIO. This is **inbound** native-client interaction, not subscription automation. NEXUS does not sign into Claude or request model completions. Optional provider credentials can be stored encrypted and are not sent to those providers by this build. Claude uses its own ordinary plan and may send retrieved notes to its cloud model; inspect notes and select a non-sensitive workspace first. Disable provider overage billing if required.
 
 ## Windows test
 

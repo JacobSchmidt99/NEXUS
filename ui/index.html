@@ -5,7 +5,18 @@
 <title>NEXUS</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script>
 </head>
 <body>
-<div class="shell">
+<div id="auth-gate">
+  <form id="auth-form" class="auth-card">
+    <h1>NEXUS</h1>
+    <p id="auth-copy">Sign in to your workspace.</p>
+    <label>Email<input id="auth-email" type="email" autocomplete="username" maxlength="254" required></label>
+    <label>Password<input id="auth-password" type="password" autocomplete="current-password" minlength="10" maxlength="200" required></label>
+    <p id="auth-error" role="alert"></p>
+    <button id="auth-submit" type="submit">Sign in</button>
+    <button id="auth-toggle" type="button" class="quiet">Create an account</button>
+  </form>
+</div>
+<div class="shell" id="app-shell" hidden>
 <aside class="sidebar">
   <button class="brand" id="home" title="Home"><span class="brand-orb" aria-hidden="true"></span>NEXUS</button>
   <nav class="side-nav" aria-label="Navigation"><button class="nav-item active" id="nav-home">⌂ <span>Home</span></button><button class="nav-item new-chat" id="nav-chat" disabled>＋ <span>New chat</span></button></nav>
@@ -13,7 +24,7 @@
   <div class="side-bottom"><button class="nav-item" id="nav-settings">⚙ <span>Settings</span></button></div>
 </aside>
 <div class="shell-main">
-<header class="topbar"><span id="page-title">Home</span><nav><span class="pill" id="status">Connecting</span></nav></header>
+<header class="topbar"><span id="page-title">Home</span><nav><span id="account" hidden><span id="account-email"></span><button type="button" class="quiet" id="sign-out">Sign out</button></span><span class="pill" id="status">Connecting</span></nav></header>
 <div id="notice" role="status"></div>
 <main id="hub">
   <div class="hub-star"><canvas id="core" aria-label="Animated white nexus star"></canvas></div>
@@ -22,7 +33,7 @@
     <section class="hub-card"><div class="card-heading"><h2>Usage</h2><small>Local pilot</small></div><div id="usage"></div><p class="usage-foot" id="counts">Connecting…</p></section>
   </div><button id="begin" disabled>New conversation</button></div>
 </main>
-<main id="setup" hidden><div class="setup-card"><h1>Settings</h1><p>Manage AI connections and local preferences.</p><section class="secondary"><h2>AI connections</h2><div id="connections"></div><p class="muted">Claude Desktop MCP is pull-based; live connection status and subscription quotas are not yet available. ChatGPT and Grok use manual handoffs for now.</p></section><section class="secondary"><h2>Appearance</h2><button class="quiet" id="motion" aria-pressed="false">Pause motion</button></section><button id="continue" class="quiet">Advanced settings</button><button class="quiet" id="back">Back to home</button></div></main>
+<main id="setup" hidden><div class="setup-card"><h1>Settings</h1><p>Manage AI connections and local preferences.</p><section class="secondary"><h2>Account</h2><p id="settings-email"></p><h3>Remote MCP access</h3><p class="muted">Local Claude STDIO keeps using its configured workspace. A bearer token authenticates remote Streamable HTTP MCP at /mcp and is shown once.</p><form id="mcp-token-form"><label>Token name<input id="mcp-token-name" maxlength="80" required placeholder="Laptop client"></label><button type="submit">Create token</button></form><label class="token-once">New token<textarea id="mcp-token-once" readonly hidden></textarea></label><div id="mcp-tokens"></div><h3>Saved credentials</h3><p class="muted">ChatGPT OAuth tokens and xAI or OpenAI keys are encrypted before they are stored. This screen never shows them again and does not call those providers.</p><form id="secret-form"><label>Credential<select id="secret-kind"><option value="openai_api_key">OpenAI API key</option><option value="xai_api_key">xAI API key</option><option value="chatgpt_oauth">ChatGPT OAuth token</option></select></label><label>Value<input id="secret-value" type="password" autocomplete="off" maxlength="8192"></label><div class="handoff-actions"><button type="submit">Save encrypted</button><button type="button" class="quiet" id="secret-clear">Remove saved value</button></div></form><div id="secret-list"></div></section><section class="secondary"><h2>AI connections</h2><div id="connections"></div><p class="muted">Claude Desktop MCP is pull-based; live connection status and subscription quotas are not yet available. ChatGPT and Grok use manual handoffs for now.</p></section><section class="secondary"><h2>Appearance</h2><button class="quiet" id="motion" aria-pressed="false">Pause motion</button></section><button id="continue" class="quiet">Advanced settings</button><button class="quiet" id="back">Back to home</button></div></main>
 <main id="workspace" hidden class="mainpane">
     <div class="workspace-header"><h1 id="title">Conversation</h1><div><button id="review-link" class="quiet" hidden>Review <span id="review-count"></span></button><button class="icon-button" id="refresh-all" title="Refresh activity" aria-label="Refresh activity">↻</button></div></div>
     <div id="empty" class="empty" hidden><p>Start a chat to create a local memory context.</p><button id="new-project">Start chat</button></div>

@@ -1,5 +1,7 @@
 """Provider-neutral, manual-only prompt packs; no network or model calls."""
 import json
+from urllib.parse import urlparse
+from auth import browser_trust
 from policy import AGENTS
 
 CONTEXT_LIMIT = 12000
@@ -33,9 +35,12 @@ def make_prompt(provider, role, objective, notes):
     )
 
 def permit_request(method, host, origin, marker):
-    # Browser-origin protection only, not authentication of local processes.
-    if host not in ("localhost:3000", "127.0.0.1:3000"):
+    # Browser-origin protection for cookie routes. Localhost stays allowed when no public origin is set.
+    hosts, origins = browser_trust()
+    if host not in hosts:
         return False
-    if method == "POST":
-        return origin in ("http://localhost:3000", "http://127.0.0.1:3000") and origin == "http://" + host and marker == "nexus-local"
+    if method in ("POST", "PUT", "PATCH", "DELETE"):
+        if origin not in origins or marker != "nexus-local":
+            return False
+        return urlparse(origin).netloc == host
     return method in ("GET", "HEAD")

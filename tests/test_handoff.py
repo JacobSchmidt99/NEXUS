@@ -1,3 +1,4 @@
+import os
 import unittest
 from handoff import make_prompt, permit_request
 class TestHandoff(unittest.TestCase):
@@ -24,3 +25,17 @@ class TestHandoff(unittest.TestCase):
         self.assertFalse(permit_request('POST','localhost:3000',None,'nexus-local'))
         self.assertFalse(permit_request('POST','localhost:3000','http://localhost:3000',None))
         self.assertFalse(permit_request('POST','localhost:3000','http://127.0.0.1:3000','nexus-local'))
+    def test_public_https_origin(self):
+        previous = os.environ.get('NEXUS_PUBLIC_ORIGIN')
+        os.environ['NEXUS_PUBLIC_ORIGIN'] = 'https://nexus.example.com'
+        try:
+            self.assertTrue(permit_request('POST','nexus.example.com','https://nexus.example.com','nexus-local'))
+            self.assertTrue(permit_request('GET','nexus.example.com',None,None))
+            self.assertFalse(permit_request('POST','nexus.example.com','https://evil.example','nexus-local'))
+            self.assertTrue(permit_request('GET','localhost:3000',None,None))
+            self.assertFalse(permit_request('POST','localhost:3000','https://nexus.example.com','nexus-local'))
+        finally:
+            if previous is None:
+                os.environ.pop('NEXUS_PUBLIC_ORIGIN', None)
+            else:
+                os.environ['NEXUS_PUBLIC_ORIGIN'] = previous
