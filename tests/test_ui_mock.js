@@ -12,8 +12,11 @@ for(const m of js.matchAll(/\$\('([^']+)'\)/g))assert(ids[m[1]],'missing ID '+m[
 const nav=[];
 const project='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',now='2026-12-16T04:50:00Z', tasks=[],notes=[],proposals=[],calls=[],turns=[];
 let providerState={active:{provider:'mcp',model:null},ready:true,disconnected:true,official_issuer:true,authorize_host:'auth.openai.com',manage_usage_url:'https://chatgpt.com/#settings',chatgpt:{registered:false,connected:false,email:null,plan_usage_enabled:false,sharing:false,models:[]},byok:{xai:{configured:false},openai:{configured:false}},models:{chatgpt:[],xai:[{slug:'grok-4.7',display_name:'grok-4.7'}],openai:[]},models_error:{chatgpt:null,xai:null,openai:null},usage:{daily_usd:'0',monthly_usd:'0',daily_cap_usd:'1.00',daily_input_tokens:0,daily_output_tokens:0,monthly_input_tokens:0,monthly_output_tokens:0,plan_daily_input_tokens:0,plan_daily_output_tokens:0},max_output_tokens:1024,revocation_confirmed:true};
-const fetch=async (url,opts={})=>{const method=opts.method||'GET',data=opts.body?JSON.parse(opts.body):null;calls.push({url,method,data});let out;
- if(url==='/api/health')out={status:'ok'};
+const fetch=async (url,opts={})=>{const method=opts.method||'GET',data=opts.body?JSON.parse(opts.body):null;calls.push({url,method,data,headers:opts.headers||{}});let out;
+ if(url==='/auth/me')out={id:'user',email:'owner@example.com',csrf_token:'csrf-test'};
+ else if(url==='/api/health')out={status:'ok'};
+ else if(url==='/api/mcp-tokens')out=[];
+ else if(url==='/api/secrets')out=[];
  else if(url==='/api/providers'||url.startsWith('/api/providers?'))out=providerState;
  else if(url==='/api/auth/chatgpt/start')out={authorize_url:'https://auth.openai.com/api/accounts/authorize?client_id=dynamic_agent_client'};
  else if(url==='/api/auth/chatgpt/disconnect')out=providerState;
@@ -35,6 +38,12 @@ const ctx={document:{getElementById:id=>ids[id],createElement:tag=>new Element(t
 vm.createContext(ctx);vm.runInContext(js,ctx);
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 function find(root,text){if(root.textContent===text)return root;for(const child of root.children){const f=find(child,text);if(f)return f}}
+function boot(fetchImpl){
+ const local={};for(const m of html.matchAll(/id="([^"]+)"/g))local[m[1]]=new Element();
+ const context={document:{getElementById:id=>local[id],createElement:tag=>new Element(tag),querySelectorAll:()=>[],querySelector:()=>null,addEventListener(){},hidden:false},fetch:fetchImpl,navigator:{clipboard:{writeText:async()=>{}}},window:{confirm:()=>true},localStorage:{getItem:()=>null,setItem(){}},matchMedia:()=>({matches:false,addEventListener(){}}),ResizeObserver:class{observe(){}},requestAnimationFrame:()=>1,cancelAnimationFrame(){},setInterval(){},devicePixelRatio:1,console};
+ vm.createContext(context);vm.runInContext(js,context);
+ return {ids:local,flush:()=>new Promise(resolve=>setImmediate(resolve))};
+}
 (async()=>{
  await flush();assert.strictEqual(ids.begin.disabled,false);
  ids.begin.onclick();await flush();
@@ -48,6 +57,12 @@ function find(root,text){if(root.textContent===text)return root;for(const child 
  await ids['nav-chat'].onclick();await flush();
  assert.equal(ids.tasks.children[0].hidden,true);
  assert.equal(calls.filter(x=>x.method==='POST').length,1,'New chat must not create another project or task');
+ const queued=calls.find(x=>x.method==='POST');
+ assert.equal(queued.headers['X-CSRF-Token'],'csrf-test');
+ assert.equal(queued.headers['X-Nexus-Client'],'nexus-local');
+ assert.equal(ids['account-email'].textContent,'owner@example.com');
+ assert.equal(ids['auth-gate'].hidden,true);
+ assert.equal(ids['app-shell'].hidden,false);
  ids['recent-chats'].children[0].onclick();await flush();
  assert.equal(ids.tasks.children[0].hidden,false);
  tasks[0].status='submitted';tasks[0].submissions=[{id:'cccccccc-cccc-cccc-cccc-cccccccccccc',body:'recommendation',status:'pending',source:'Claude',created_at:now}];
@@ -58,6 +73,8 @@ function find(root,text){if(root.textContent===text)return root;for(const child 
  ids['nav-settings'].onclick();assert.equal(ids.setup.hidden,false);ids.continue.onclick();await flush();assert.equal(ids['tools-view'].hidden,false);ids['advanced-memory'].onclick();assert.equal(ids['memory-view'].hidden,false);
  assert.equal(ids['chat-view'].hidden,true);
  ids['advanced-back'].onclick();assert.equal(ids['tools-view'].hidden,false);ids['nav-home'].onclick();assert.equal(ids.hub.hidden,false);assert.equal(ids['hub-agents'].children.length,4);assert.equal(ids.usage.children.length,3);assert(ids.counts.textContent.includes('$0.0000'));assert(ids.counts.textContent.includes('$1.00'));assert(ids.counts.textContent.includes('API '));assert(html.includes('>Continue with ChatGPT</button>'));assert(html.includes('https://chatgpt.com/#settings'));assert(html.includes('Using ChatGPT plan'));assert.equal(ids['chatgpt-plan-badge'].hidden,true);
+ assert.equal(ids['settings-email'].textContent,'owner@example.com');
+ assert.equal(ids['account-email'].textContent,'owner@example.com');
  await ids['chatgpt-connect'].onclick();await flush();assert.equal(ctx.location.assigned,'https://auth.openai.com/api/accounts/authorize?client_id=dynamic_agent_client');
  providerState={...providerState,active:{provider:'chatgpt',model:'gpt-test'},ready:true,disconnected:false,chatgpt:{registered:true,connected:true,email:'owner@example.com',plan_usage_enabled:true,sharing:true,models:[{slug:'gpt-test',display_name:'GPT Test'}]},models:{...providerState.models,chatgpt:[{slug:'gpt-test',display_name:'GPT Test'}]}};
  ctx.applyProviderStatus(providerState);
@@ -68,4 +85,17 @@ function find(root,text){if(root.textContent===text)return root;for(const child 
  const propose=find(ids['chat-log'],'Propose memory note');assert(propose);await propose.onclick();await flush();
  assert(calls.some(x=>x.url.endsWith('/propose')&&x.method==='POST'));
  console.log('Mock DOM: new chat, history selection, MCP task queue, result review, memory approval, settings navigation, ChatGPT sign-in, live reply, and honest usage display passed.');
+ const signedOut=boot(async url=>{
+  if(url==='/auth/me')return {ok:false,status:401,json:async()=>({detail:'Sign in required.'})};
+  throw Error('unexpected signed-out route '+url);
+ });
+ await signedOut.flush();
+ assert.equal(signedOut.ids['auth-gate'].hidden,false);
+ assert.equal(signedOut.ids['app-shell'].hidden,true);
+ assert.equal(signedOut.ids.begin.disabled,true);
+ signedOut.ids['auth-toggle'].onclick();
+ assert.equal(signedOut.ids['auth-submit'].textContent,'Create account');
+ signedOut.ids['auth-toggle'].onclick();
+ assert.equal(signedOut.ids['auth-submit'].textContent,'Sign in');
+ console.log('Mock DOM: signed-out gate and create-account toggle passed.');
 })().catch(e=>{console.error(e);process.exit(1)});
