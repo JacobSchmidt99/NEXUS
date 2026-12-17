@@ -9,7 +9,7 @@ class Element{
 }
 const ids={};for(const m of html.matchAll(/id="([^"]+)"/g)){assert(!ids[m[1]],'duplicate ID');ids[m[1]]=new Element();}
 for(const m of js.matchAll(/\$\('([^']+)'\)/g))assert(ids[m[1]],'missing ID '+m[1]);
-const nav=['chat','memory','tools'].map(view=>Object.assign(new Element('button'),{dataset:{view}}));
+const nav=[];
 const project='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',now='2026-12-16T04:50:00Z', tasks=[],notes=[],proposals=[],calls=[];
 const fetch=async (url,opts={})=>{const method=opts.method||'GET',data=opts.body?JSON.parse(opts.body):null;calls.push({url,method,data});let out;
  if(url==='/api/health')out={status:'ok'};
@@ -34,13 +34,21 @@ function find(root,text){if(root.textContent===text)return root;for(const child 
  await ids['task-form'].onsubmit({preventDefault(){}});
  assert.equal(tasks.length,1);assert.equal(tasks[0].title,'Review NEXUS and suggest a next step');
  assert.equal(tasks[0].objective,'Review NEXUS and suggest a next step');
+ assert.equal(tasks[0].assignee,'Claude');
+ assert.equal(ids['recent-chats'].children.length,1);
+ assert.equal(ids.tasks.children[0].hidden,false);
+ await ids['nav-chat'].onclick();await flush();
+ assert.equal(ids.tasks.children[0].hidden,true);
+ assert.equal(calls.filter(x=>x.method==='POST').length,1,'New chat must not create another project or task');
+ ids['recent-chats'].children[0].onclick();await flush();
+ assert.equal(ids.tasks.children[0].hidden,false);
  tasks[0].status='submitted';tasks[0].submissions=[{id:'cccccccc-cccc-cccc-cccc-cccccccccccc',body:'recommendation',status:'pending',source:'Claude',created_at:now}];
  await ids['refresh-all'].onclick();await flush();
  const approve=find(ids.tasks,'Accept & remember');assert(approve,'expected accept and remember button');await approve.onclick();await flush();
  assert.equal(tasks[0].status,'accepted');assert.equal(notes.length,1);
  assert(calls.some(x=>x.data?.remember===true));
- nav[1].onclick();assert.equal(ids['memory-view'].hidden,false);
+ ids['nav-settings'].onclick();assert.equal(ids.setup.hidden,false);ids.continue.onclick();await flush();assert.equal(ids['tools-view'].hidden,false);ids['advanced-memory'].onclick();assert.equal(ids['memory-view'].hidden,false);
  assert.equal(ids['chat-view'].hidden,true);
- nav[2].onclick();assert.equal(ids['tools-view'].hidden,false);
- console.log('Mock DOM: one-prompt queue, task response review, remember request, and tab navigation passed.');
+ ids['advanced-back'].onclick();assert.equal(ids['tools-view'].hidden,false);ids['nav-home'].onclick();assert.equal(ids.hub.hidden,false);assert.equal(ids['hub-agents'].children.length,3);assert.equal(ids.usage.children.length,3);assert(ids.counts.textContent.includes('$0 automated AI spend'));
+ console.log('Mock DOM: new chat, history selection, MCP task queue, result review, memory approval, settings navigation, and honest usage display passed.');
 })().catch(e=>{console.error(e);process.exit(1)});

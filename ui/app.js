@@ -1,20 +1,47 @@
-const $=id=>document.getElementById(id);let current=null,projects=[],ready=false,busy=false;const names=['ChatGPT','Claude','Grok'];
+const $=id=>document.getElementById(id);let current=null,projects=[],ready=false,busy=false,taskFilter="all",taskRows=[],creatingContext=false;const names=['ChatGPT','Claude','Grok'];
 async function api(path,body){const r=await fetch('/api'+path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json','X-Nexus-Client':'nexus-local'},body:JSON.stringify(body)});const data=await r.json();if(!r.ok)throw Error(typeof data.detail==='string'?data.detail:'Request failed');return data}
 function el(tag,text,cls){const e=document.createElement(tag);e.textContent=text;if(cls)e.className=cls;return e}
 function entry(parent,title,text){const e=el('div','','entry');e.append(el('strong',title),el('div',text));parent.append(e)}
 function message(t){$('message').textContent=t}function notice(t){$('notice').textContent=t}
-function show(id){for(const p of ['hub','setup','workspace'])$(p).hidden=p!==id; $('motion').hidden=id!=='hub';if(id==='hub')resizeCore();if(id==='workspace'&&current)refreshActivity(true).catch(e=>notice(e.message));}
-for(const name of names){const a=el('div','','agent'),l=el('label',''),c=document.createElement('input');c.type='checkbox';c.checked=true;c.value=name;l.append(c,el('b',name));a.append(l,el('small','Simulated · disconnected'));$('agents').append(a);for(const id of ['hub-agents','connections']){const card=el('div','','agent'),info=el('div','');info.append(el('b',name),el('small',name==='Claude'?'MCP supported':'Manual handoff'));if(id==='hub-agents')card.append(el('span','','dot'),info);else{card.append(info,el('small',name==='Claude'?'Configured in Claude Desktop':'Manual mode'))}$(id).append(card)}}
-$('home').onclick=()=>show('hub');$('begin').onclick=()=>show(projects.length?'workspace':'setup');$('continue').onclick=()=>show('workspace');$('back').onclick=()=>show('hub');$('integrations').onclick=()=>show('setup');$('new-project').onclick=()=> openProjectForm();$('toggle-project').onclick=()=>{$('project-form').hidden?openProjectForm():closeProjectForm()};
+function show(id){for(const p of ['hub','setup','workspace'])$(p).hidden=p!==id;
+  $('page-title').textContent=id==='hub'?'Home':id==='setup'?'Settings':'Chat';
+  for(const [button,target] of [['nav-home','hub'],['nav-chat','workspace'],['nav-settings','setup']])$(button).classList.toggle('active',target===id);
+  if(id==='hub')resizeCore();else syncMotion();
+  if(id==='workspace'&&current)refreshActivity(true).catch(e=>notice(e.message));}
+function renderProviders(){
+  $('hub-agents').replaceChildren();$('connections').replaceChildren();$('usage').replaceChildren();
+  const seen=taskRows.some(t=>['claimed','submitted','accepted'].includes(t.status));
+  for(const name of names){
+    const mode=name==='Claude'?(seen?'MCP activity recorded':'MCP status unverified'):'Manual handoff only';
+    for(const id of ['hub-agents','connections']){
+      const card=el('div','','provider-row'),icon=el('span',name==='ChatGPT'?'◎':name==='Claude'?'✳':'𝕏','provider-icon '+name.toLowerCase()),info=el('div','','provider-info');
+      info.append(el('strong',name),el('small',mode));card.append(icon,info);$(id).append(card);
+    }
+    const row=el('div','','usage-row');row.append(el('span',name),el('small','Unavailable'));$('usage').append(row);
+  }
+  $('counts').textContent='$0 automated AI spend · subscription limits not exposed';
+}
+for(const name of names){const a=el('div','','agent'),l=el('label',''),c=document.createElement('input');c.type='checkbox';c.checked=true;c.value=name;l.append(c,el('b',name));a.append(l,el('small','Simulation only'));$('agents').append(a)}
+async function newChat(){
+  if(!ready||creatingContext)return;
+  if(!current){creatingContext=true;try{const p=await api('/projects',{name:'NEXUS'});current=p.id;await loadProjects();notice('Local context created. Configure Claude MCP for this context before it can pick up tasks.')}catch(e){notice(e.message);return}finally{creatingContext=false}}
+  taskFilter=null;$('task-objective').value='';$('task-status').textContent='';show('workspace');switchView('chat');applyTaskFilter();$('task-objective').focus();
+}
+$('home').onclick=$('nav-home').onclick=$('back').onclick=()=>show('hub');
+$('begin').onclick=$('nav-chat').onclick=$('new-project').onclick=newChat;
+$('manage').onclick=$('nav-settings').onclick=$('integrations').onclick=()=>show('setup');
+$('continue').onclick=()=>{if(!current){newChat();return}show('workspace');switchView('tools')};
+$('advanced-memory').onclick=()=>switchView('memory');$('advanced-back').onclick=()=>switchView('tools');
+$('toggle-project').onclick=()=>{$('project-form').hidden?openProjectForm():closeProjectForm()};
 function openProjectForm(){$('project-form').hidden=false;$('toggle-project').setAttribute('aria-expanded','true');$('project-name').focus()}
 function closeProjectForm(){$('project-form').hidden=true;$('toggle-project').setAttribute('aria-expanded','false')}
 function switchView(view){for(const name of ['chat','memory','tools'])$(name+'-view').hidden=name!==view;for(const button of document.querySelectorAll('[data-view]'))button.classList.toggle('active',button.dataset.view===view);if(view==='chat')refreshActivity(true).catch(e=>notice(e.message));}
 for(const button of document.querySelectorAll('[data-view]'))button.onclick=()=>switchView(button.dataset.view);
-$('review-link').onclick=()=>{switchView('chat');const pending=document.querySelector('.needs-review')||$('proposals-panel');pending.scrollIntoView({block:'center',behavior:'smooth'})};$('refresh-all').onclick=()=>refreshActivity(true).catch(e=>notice(e.message));
-async function loadProjects(){projects=await api('/projects');if(!projects.some(p=>p.id===current))current=projects[0]?.id??null;renderProjects();await history();await loadHandoffs();await loadProposals();await loadTasks()}
-function renderProjects(){$('projects').replaceChildren();if(!projects.length)$('projects').append(el('small','No workspaces yet'));for(const p of projects){const b=el('button',p.name,'project'+(p.id===current?' selected':''));b.onclick=async()=>{current=p.id;renderProjects();$('result').replaceChildren();$('handoffs').replaceChildren();$('proposals').replaceChildren();$('tasks').replaceChildren();$('task-status').textContent='';$('task-objective').value='';$('proposal-status').textContent='';$('handoff-status').textContent='';$('handoff-objective').value='';$('handoff-notes').checked=false;message('');try{await history();await loadHandoffs();await loadProposals();await loadTasks()}catch(e){notice(e.message)}};$('projects').append(b)}$('title').textContent=projects.find(p=>p.id===current)?.name||'Your workspace';$('empty').hidden=!!current;$('project-content').hidden=!current;$('counts').textContent=`${projects.length} workspace${projects.length===1?'':'s'} · $0 automated AI spend`;$('begin').firstChild.textContent=projects.length?'Open workspace ':'Get started ';if(!projects.length)openProjectForm()}
+$('review-link').onclick=()=>{taskFilter='all';switchView('chat');applyTaskFilter();const pending=document.querySelector('.needs-review')||$('proposals-panel');pending.scrollIntoView({block:'center',behavior:'smooth'})};$('refresh-all').onclick=()=>refreshActivity(true).catch(e=>notice(e.message));
+async function loadProjects(){projects=await api('/projects');if(!projects.some(p=>p.id===current)){try{current=localStorage.getItem('nexus-context')}catch{}if(!projects.some(p=>p.id===current))current=projects[0]?.id??null;}renderProjects();await history();await loadHandoffs();await loadProposals();await loadTasks()}
+function renderProjects(){$('projects').replaceChildren();if(!projects.length)$('projects').append(el('small','No workspaces yet'));for(const p of projects){const b=el('button',p.name,'project'+(p.id===current?' selected':''));b.onclick=async()=>{current=p.id;taskRows=[];taskFilter='all';taskSignature='';proposalSignature='';try{localStorage.setItem('nexus-context',current)}catch{}renderProjects();renderRecent();$('result').replaceChildren();$('handoffs').replaceChildren();$('proposals').replaceChildren();$('tasks').replaceChildren();$('task-status').textContent='';$('task-objective').value='';$('proposal-status').textContent='';$('handoff-status').textContent='';$('handoff-objective').value='';$('handoff-notes').checked=false;message('');try{await history();await loadHandoffs();await loadProposals();await loadTasks()}catch(e){notice(e.message)}};$('projects').append(b)}$('title').textContent='Conversation';$('empty').hidden=!!current;$('project-content').hidden=!current;renderProviders()}
 async function history(){$('notes').replaceChildren();$('history').replaceChildren();if(!current)return;const id=current,d=await api('/projects/'+id+'/history');if(id!==current)return;$('notes').replaceChildren();$('history').replaceChildren();for(const n of d.notes)entry($('notes'),new Date(n.created_at).toLocaleString(),n.body);for(const s of d.sessions){const details=document.createElement('details');details.className='entry';details.append(el('summary',s.objective));for(const a of s.result.responses)entry(details,a.agent,a.text);entry(details,'Consensus',s.result.consensus);$('history').append(details)}if(!d.notes.length)$('notes').append(el('small','No saved memories yet.'));if(!d.sessions.length)$('history').append(el('small','No sessions yet.'))}
-$('project-form').onsubmit=async e=>{e.preventDefault();if(!ready)return;try{notice('');const p=await api('/projects',{name:$('project-name').value});current=p.id;$('project-name').value='';$('task-objective').value='';closeProjectForm();$('result').replaceChildren();message('');await loadProjects()}catch(e){notice(e.message)}};
+$('project-form').onsubmit=async e=>{e.preventDefault();if(!ready)return;try{notice('');const p=await api('/projects',{name:$('project-name').value});current=p.id;taskFilter='all';try{localStorage.setItem('nexus-context',current)}catch{}$('project-name').value='';$('task-objective').value='';closeProjectForm();$('result').replaceChildren();message('');await loadProjects()}catch(e){notice(e.message)}};
 $('note-form').onsubmit=async e=>{e.preventDefault();if(!current)return;try{notice('');await api('/projects/'+current+'/notes',{body:$('note').value});$('note').value='';await history()}catch(e){notice(e.message)}};
 $('brainstorm').onsubmit=async e=>{e.preventDefault();if(!current||busy)return;const id=current,agents=[...$('agents').querySelectorAll('input:checked')].map(c=>c.value);if(!agents.length){message('Select at least one agent.');return}busy=true;$('run').disabled=true;message('Running local n8n workflow…');$('result').replaceChildren();try{const s=await api('/brainstorm',{project_id:id,objective:$('objective').value,agents,mode:'simulation'});if(id===current){for(const a of s.result.responses)entry($('result'),a.agent+' · simulation',a.text);entry($('result'),'Consensus',s.result.consensus);message('Saved. 0 provider calls.')}await history()}catch(e){if(id===current)message(e.message)}finally{busy=false;$('run').disabled=false}};
 // Manual provider handoffs: explicit user transfer only.
@@ -61,6 +88,17 @@ $('handoff-form').onsubmit=async e=>{
 };
 // One prompt, one conversation stream. Only local GETs are polled.
 let taskBusy=false, refreshing=false, taskSignature='', proposalSignature='', pendingTasks=0, pendingProposals=0, taskCount=0;
+function applyTaskFilter(){
+  for(const card of $('tasks').children)card.hidden=taskFilter!=='all'&&card.dataset.taskId!==taskFilter;
+  for(const button of $('recent-chats').children)button.classList.toggle('selected',button.dataset.taskId===taskFilter&&!$('workspace').hidden);
+}
+function renderRecent(){
+  const root=$('recent-chats');root.replaceChildren();
+  for(const t of [...taskRows].sort((a,b)=>new Date(b.created_at)-new Date(a.created_at))){
+    const b=el('button',t.title||t.objective.slice(0,80),'project recent');b.dataset.taskId=t.id;b.title=t.title||t.objective;
+    b.onclick=()=>{taskFilter=t.id;show('workspace');switchView('chat');applyTaskFilter()};root.append(b);
+  }applyTaskFilter();
+}
 function updateReview(){
   $('review-count').textContent=pendingTasks+pendingProposals;
   $('review-link').hidden=!(pendingTasks+pendingProposals);
@@ -95,11 +133,11 @@ async function loadTasks(force=false){
   const id=current;if(!id){$('tasks').replaceChildren();return}
   const rows=await api('/projects/'+id+'/tasks');if(id!==current)return;
   const sig=id+JSON.stringify(rows);if(!force&&sig===taskSignature)return;
-  taskSignature=sig;taskCount=rows.length;pendingTasks=rows.filter(t=>t.status==='submitted').length;
+  taskSignature=sig;taskRows=rows;taskCount=rows.length;pendingTasks=rows.filter(t=>t.status==='submitted').length;
   const root=$('tasks');root.replaceChildren();
   for(const task of [...rows].sort((a,b)=>new Date(a.created_at)-new Date(b.created_at))){
     const card=el('article','','task-card'+(task.status==='submitted'?' needs-review':''));
-    const user=el('div',task.objective,'task-user');
+    card.dataset.taskId=task.id;const user=el('div',task.objective,'task-user');
     const taskMeta=el('div','','task-meta');taskMeta.append(el('span','Claude · '+new Date(task.created_at).toLocaleString()),el('span',task.status==='submitted'?'Awaiting review':task.status==='accepted'?'Completed':task.status==='claimed'?'In progress':'Queued','task-state'));
     card.append(user,taskMeta);
     if(task.status==='queued'){
@@ -124,14 +162,14 @@ async function loadTasks(force=false){
     }
     root.append(card);
   }
-  updateReview();
+  renderRecent();renderProviders();updateReview();
 }
 $('task-form').onsubmit=async e=>{
   e.preventDefault();if(!current||taskBusy)return;const id=current,objective=$('task-objective').value.trim();if(!objective)return;
   const title=objective.replace(/\s+/g,' ').slice(0,116);
   taskBusy=true;$('task-create').disabled=true;
-  try{await api('/projects/'+id+'/tasks',{title,objective,assignee:'Claude'});
-    if(id===current){$('task-objective').value='';$('task-status').textContent='Task queued. Open Claude Desktop to pick it up.';await loadTasks(true);$('stream').scrollTop=$('stream').scrollHeight}}
+  try{const task=await api('/projects/'+id+'/tasks',{title,objective,assignee:'Claude'});
+    if(id===current){taskFilter=task.id;$('task-objective').value='';$('task-status').textContent='Task queued. Open Claude Desktop to pick it up.';await loadTasks(true);$('stream').scrollTop=$('stream').scrollHeight}}
   catch(err){if(id===current)$('task-status').textContent=err.message}
   finally{taskBusy=false;$('task-create').disabled=false}
 };
@@ -145,7 +183,7 @@ setInterval(()=>{if(!document.hidden&&!$('workspace').hidden&&!$('chat-view').hi
 // Procedural star: no downloaded assets, model inference, or graphics framework.
 const canvas=$('core'),ctx=canvas.getContext('2d');let w=0,h=0,t=0,last=0,frame=0;const preference=matchMedia('(prefers-reduced-motion: reduce)');let paused=preference.matches;try{const saved=localStorage.getItem('nexus-motion');if(saved!==null)paused=saved==='paused'}catch{};
 const stars=Array.from({length:130},(_,i)=>({x:((i*137.508)%997)/997,y:((i*73.71)%991)/991,r:.3+(i%7)*.13,a:.12+(i%6)*.065}));const strands=Array.from({length:42},(_,i)=>({a:i*2.399,phase:i*.47,alpha:.12+(i%7)*.035,tilt:.45+(i%9)*.05}));
-function drawCore(){if(!ctx||!w||!h)return;ctx.clearRect(0,0,w,h);ctx.fillStyle='#0a0b0e';ctx.fillRect(0,0,w,h);for(const s of stars){ctx.fillStyle=`rgba(235,239,255,${s.a})`;ctx.beginPath();ctx.arc(s.x*w,s.y*h,s.r,0,Math.PI*2);ctx.fill()}let cx=w/2,cy=h*.31,r=Math.min(w*.23,133),pulse=1+.035*Math.sin(t*2);const glow=ctx.createRadialGradient(cx,cy,0,cx,cy,r*2.1);glow.addColorStop(0,'rgba(255,255,255,.30)');glow.addColorStop(.22,'rgba(230,237,255,.13)');glow.addColorStop(.54,'rgba(204,217,255,.035)');glow.addColorStop(1,'rgba(204,217,255,0)');ctx.fillStyle=glow;ctx.fillRect(0,0,w,h);ctx.save();ctx.translate(cx,cy);ctx.globalCompositeOperation='lighter';for(const s of strands){ctx.beginPath();for(let j=0;j<=96;j++){const u=j/96*Math.PI*2,a=u+t*.38+s.phase,rad=r*pulse*(.67+.30*Math.cos(u+s.phase*.7)+.06*Math.sin(u*3+t));const x=Math.cos(a)*rad,y=Math.sin(a)*rad*s.tilt,rot=s.a+t*.12,px=x*Math.cos(rot)-y*Math.sin(rot),py=x*Math.sin(rot)+y*Math.cos(rot);if(j===0)ctx.moveTo(px,py);else ctx.lineTo(px,py)}ctx.strokeStyle=`rgba(235,240,255,${s.alpha})`;ctx.lineWidth=.75;ctx.stroke()}for(let i=0;i<85;i++){const a=i*2.399+t*(.12+i%4*.045),rr=r*(.48+(i%17)/17*.82);ctx.fillStyle=`rgba(235,240,255,${.12+.45*(.5+.5*Math.sin(a+i))})`;ctx.beginPath();ctx.arc(Math.cos(a)*rr,Math.sin(a)*rr*.83,i%9===0?1.3:.6,0,Math.PI*2);ctx.fill()}const core=ctx.createRadialGradient(0,0,0,0,0,r*.8);core.addColorStop(0,'rgba(255,255,255,1)');core.addColorStop(.08,'rgba(255,255,255,.95)');core.addColorStop(.25,'rgba(240,244,255,.35)');core.addColorStop(1,'rgba(240,244,255,0)');ctx.fillStyle=core;ctx.beginPath();ctx.arc(0,0,r*.8,0,Math.PI*2);ctx.fill();ctx.restore()}
+function drawCore(){if(!ctx||!w||!h)return;ctx.clearRect(0,0,w,h);ctx.fillStyle='#0a0b0e';ctx.fillRect(0,0,w,h);for(const s of stars){ctx.fillStyle=`rgba(235,239,255,${s.a})`;ctx.beginPath();ctx.arc(s.x*w,s.y*h,s.r,0,Math.PI*2);ctx.fill()}let cx=w/2,cy=h*.50,r=Math.min(w*.24,h*.29,170),pulse=1+.035*Math.sin(t*2);const glow=ctx.createRadialGradient(cx,cy,0,cx,cy,r*2.1);glow.addColorStop(0,'rgba(255,255,255,.30)');glow.addColorStop(.22,'rgba(230,237,255,.13)');glow.addColorStop(.54,'rgba(204,217,255,.035)');glow.addColorStop(1,'rgba(204,217,255,0)');ctx.fillStyle=glow;ctx.fillRect(0,0,w,h);ctx.save();ctx.translate(cx,cy);ctx.globalCompositeOperation='lighter';for(const s of strands){ctx.beginPath();for(let j=0;j<=96;j++){const u=j/96*Math.PI*2,a=u+t*.38+s.phase,rad=r*pulse*(.67+.30*Math.cos(u+s.phase*.7)+.06*Math.sin(u*3+t));const x=Math.cos(a)*rad,y=Math.sin(a)*rad*s.tilt,rot=s.a+t*.12,px=x*Math.cos(rot)-y*Math.sin(rot),py=x*Math.sin(rot)+y*Math.cos(rot);if(j===0)ctx.moveTo(px,py);else ctx.lineTo(px,py)}ctx.strokeStyle=`rgba(235,240,255,${s.alpha})`;ctx.lineWidth=.75;ctx.stroke()}for(let i=0;i<85;i++){const a=i*2.399+t*(.12+i%4*.045),rr=r*(.48+(i%17)/17*.82);ctx.fillStyle=`rgba(235,240,255,${.12+.45*(.5+.5*Math.sin(a+i))})`;ctx.beginPath();ctx.arc(Math.cos(a)*rr,Math.sin(a)*rr*.83,i%9===0?1.3:.6,0,Math.PI*2);ctx.fill()}const core=ctx.createRadialGradient(0,0,0,0,0,r*.8);core.addColorStop(0,'rgba(255,255,255,1)');core.addColorStop(.08,'rgba(255,255,255,.95)');core.addColorStop(.25,'rgba(240,244,255,.35)');core.addColorStop(1,'rgba(240,244,255,0)');ctx.fillStyle=core;ctx.beginPath();ctx.arc(0,0,r*.8,0,Math.PI*2);ctx.fill();ctx.restore()}
 function tick(ms){frame=0;if(paused||document.hidden||$('hub').hidden){last=0;return}if(!last||ms-last>=33){t+=last?Math.min((ms-last)/1000,.1)*.55:0;last=ms;drawCore()}frame=requestAnimationFrame(tick)}function syncMotion(){if(frame)cancelAnimationFrame(frame);frame=0;last=0;$('motion').textContent=paused?'Resume motion':'Pause motion';$('motion').setAttribute('aria-pressed',String(paused));if(!paused&&!document.hidden&&!$('hub').hidden)frame=requestAnimationFrame(tick)}function resizeCore(){if($('hub').hidden)return;w=canvas.clientWidth;h=canvas.clientHeight;const dpr=Math.min(devicePixelRatio||1,1.5);canvas.width=w*dpr;canvas.height=h*dpr;ctx?.setTransform(dpr,0,0,dpr,0,0);drawCore();syncMotion()}
 $('motion').onclick=()=>{paused=!paused;try{localStorage.setItem('nexus-motion',paused?'paused':'playing')}catch{}syncMotion()};document.addEventListener('visibilitychange',syncMotion);new ResizeObserver(resizeCore).observe(canvas);preference.addEventListener('change',e=>{if(e.matches){paused=true;syncMotion()}});resizeCore();
-(async()=>{try{await api('/health');await loadProjects();ready=true;$('begin').disabled=false;$('status').textContent='Local engine'}catch(e){$('status').textContent='Connection unavailable';notice('Local backend unavailable. Start the stack and refresh. '+e.message)}})();
+(async()=>{try{await api('/health');await loadProjects();ready=true;$('begin').disabled=false;$('nav-chat').disabled=false;$('status').textContent='Local engine ready'}catch(e){$('status').textContent='Connection unavailable';notice('Local backend unavailable. Start the stack and refresh. '+e.message)}})();
