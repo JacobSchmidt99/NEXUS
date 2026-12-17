@@ -4,18 +4,28 @@ use std::{net::{SocketAddr, TcpStream}, time::Duration};
 use tauri::{webview::NewWindowResponse, WebviewUrl, WebviewWindowBuilder};
 
 const LOCAL: &str = "http://127.0.0.1:3000/";
-const PROVIDERS: [&str; 3] = ["https://chatgpt.com/", "https://claude.ai/", "https://grok.com/"];
+
+fn external_browser(url: &tauri::Url) -> bool {
+    let host = url.host_str();
+    url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && matches!(
+            host,
+            Some("auth.openai.com") | Some("chatgpt.com") | Some("claude.ai") | Some("grok.com")
+        )
+}
 
 fn dashboard_ready() -> bool {
     let addr = SocketAddr::from(([127, 0, 0, 1], 3000));
     TcpStream::connect_timeout(&addr, Duration::from_millis(350)).is_ok()
 }
 
-fn open_provider(url: &tauri::Url) {
-    if PROVIDERS.contains(&url.as_str()) {
-        // Only the exact preapproved URLs can be handed off to the default browser.
+fn open_external(url: &tauri::Url) {
+    // ChatGPT sign-in and Manage usage leave the webview. Tokens stay on the core.
+    if external_browser(url) {
         if let Err(error) = open::that(url.as_str()) {
-            eprintln!("Could not open provider: {error}");
+            eprintln!("Could not open link: {error}");
         }
     }
 }
@@ -42,12 +52,12 @@ fn main() {
                         && url.port().is_none()
                         && url.username().is_empty() && url.password().is_none();
                     if !local_dashboard && !bundled {
-                        open_provider(url);
+                        open_external(url);
                     }
                     local_dashboard || bundled
                 })
                 .on_new_window(|url, _features| {
-                    open_provider(&url);
+                    open_external(&url);
                     NewWindowResponse::Deny
                 })
                 .build()?;

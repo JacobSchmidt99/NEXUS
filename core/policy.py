@@ -1,4 +1,4 @@
-"""Fail closed: NEXUS cannot dispatch paid or live model calls."""
+"""Fail closed for static brainstorm. Live model calls are a separate explicit path."""
 AGENTS = ('ChatGPT', 'Claude', 'Grok')
 TEMPLATES = {
     'ChatGPT': 'Define the user goal, acceptance criteria, and smallest useful deliverable.',

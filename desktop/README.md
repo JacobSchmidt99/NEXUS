@@ -1,10 +1,10 @@
 # NEXUS desktop preview v0.2.1
 
-A Tauri 2 native Windows window for the validated v0.2 workspace. It is **not yet a Docker-free application**: it connects to the existing dashboard on 127.0.0.1:3000. When the port is unavailable, a bundled recovery screen explains how to start the engine. No external provider requests are automated, no API keys are added, and the desktop shell exposes no native IPC capabilities to the dashboard. Only the existing exact ChatGPT, Claude and Grok URLs may open in the default browser.
+A Tauri 2 native Windows window for the local dashboard at 127.0.0.1:3000. When the port is unavailable, a bundled recovery screen explains how to start the engine. The shell exposes no native IPC capabilities to the dashboard. Sign-in and provider links open in the system browser only for https://auth.openai.com, https://chatgpt.com, https://claude.ai, and https://grok.com. API keys and OAuth tokens stay in the core service, not in the webview.
 
 ## Build and test
 
-The Windows desktop preview workflow attempts to build an unsigned installer and executable from the desktop branch. Download the artifact from the successful Actions run, extract it and run the executable or installer. SmartScreen may identify the unsigned preview; do not disable SmartScreen. Verify the artifact is from this private repo. WebView2 Runtime must be available.
+The Windows desktop preview workflow attempts to build an unsigned installer and executable from the desktop branch. Download the artifact from the successful Actions run, extract it and run the executable or installer. SmartScreen may identify the unsigned preview; do not disable SmartScreen. Verify the artifact is from this repository. WebView2 Runtime must be available.
 
 For local builds on Windows with Rust, the supported Visual Studio C++ build tools and Node.js installed:
 ```powershell
