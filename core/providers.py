@@ -2,15 +2,24 @@
 
 A disconnected installation does not call a provider. A failed call does not
 switch to another account or key.
+
+`complete_model` stays a buffered call for existing callers. Live token
+streaming is a separate path (`stream_model`, `merge_provider_streams`).
 """
+import codecs
 import json
+import queue
 import re
+import threading
+import time
 from decimal import Decimal
 from urllib.parse import urlparse
 
 import httpx
 
-from spend import money, rates_for, static_xai_models, token_usd, worst_case_usd
+from spend import (
+    CapExceeded, cap_decision, charges_byok, money, rates_for, static_xai_models, token_usd, worst_case_usd,
+)
 
 MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$")
 NOTE_BUDGET = 6000
@@ -577,3 +586,377 @@ def public_json_is_safe(view):
         if marker in blob:
             return False
     return True
+
+
+def encode_sse(event, data):
+    """One Server-Sent Event. `data` is JSON so newlines in text stay on one line."""
+    name = str(event or "")
+    if not name or any(ch in name for ch in "\r\n:"):
+        raise ValueError("Invalid SSE event name.")
+    payload = json.dumps(data, ensure_ascii=False, default=str)
+    return f"event: {name}\ndata: {payload}\n\n"
+
+
+def iter_sse_data(chunks):
+    """Yield SSE data payloads, including when a packet splits a line."""
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
+    buffer = ""
+    data_lines = []
+
+    def push_line(line):
+        nonlocal data_lines
+        if line.endswith("\r"):
+            line = line[:-1]
+        if line == "":
+            if not data_lines:
+                return None
+            payload = "\n".join(data_lines).strip()
+            data_lines = []
+            return payload or None
+        if line.startswith(":"):
+            return None
+        if line.startswith("data:"):
+            value = line[5:]
+            if value.startswith(" "):
+                value = value[1:]
+            data_lines.append(value)
+        return None
+
+    def drain(text):
+        nonlocal buffer
+        buffer += text
+        found = []
+        while "\n" in buffer:
+            line, buffer = buffer.split("\n", 1)
+            payload = push_line(line)
+            if payload is not None:
+                found.append(payload)
+        return found
+
+    for chunk in chunks:
+        text = decoder.decode(chunk) if isinstance(chunk, bytes) else str(chunk)
+        for payload in drain(text):
+            yield payload
+    for payload in drain(decoder.decode(b"", final=True)):
+        yield payload
+    if buffer:
+        payload = push_line(buffer)
+        buffer = ""
+        if payload is not None:
+            yield payload
+    if data_lines:
+        payload = "\n".join(data_lines).strip()
+        if payload:
+            yield payload
+
+
+def _stream_error(event, provider):
+    err = event.get("error")
+    if isinstance(err, dict):
+        code = str(err.get("code") or err.get("type") or "error")
+    else:
+        code = str(err or "error")
+    if code in ("rate_limit", "rate_limit_exceeded"):
+        return ProviderError("The provider rate-limited this request. Nothing else was called.", 429, "rate_limit")
+    return ProviderError(_message_for(code, provider), _status_for(code, 200), code or "provider_error")
+
+
+def iter_responses(payloads, provider):
+    """Responses API SSE. Yields ('delta', text) and returns (text, usage)."""
+    parts = []
+    completed = False
+    usage = {"input_tokens": 0, "output_tokens": 0, "reported": False}
+    for raw in payloads:
+        if raw == "[DONE]":
+            break
+        try:
+            event = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        kind = event.get("type")
+        if kind == "response.output_text.delta" and isinstance(event.get("delta"), str):
+            if event["delta"]:
+                parts.append(event["delta"])
+                yield ("delta", event["delta"])
+        elif kind == "response.output_text.done" and isinstance(event.get("text"), str):
+            if not parts and event["text"]:
+                parts.append(event["text"])
+                yield ("delta", event["text"])
+        elif kind == "response.completed":
+            completed = True
+            response = event.get("response") if isinstance(event.get("response"), dict) else {}
+            usage = read_usage(response.get("usage"))
+            if not parts:
+                text = response_text(response)
+                if text:
+                    parts.append(text)
+                    yield ("delta", text)
+        elif kind == "response.failed":
+            response = event.get("response") if isinstance(event.get("response"), dict) else {}
+            err = response.get("error") if isinstance(response.get("error"), dict) else {}
+            code = str(err.get("code") or "response_failed")
+            raise ProviderError(_message_for(code, provider), _status_for(code, 200), code)
+        elif kind in ("response.incomplete", "error"):
+            raise _stream_error(event, provider)
+    if not completed:
+        raise ProviderError(_message_for("incomplete", provider), 502, "incomplete")
+    return "".join(parts), usage
+
+
+def iter_chat_completion(payloads, provider):
+    """Chat Completions SSE. Yields ('delta', text) and returns (text, usage)."""
+    parts = []
+    usage = {"input_tokens": 0, "output_tokens": 0, "reported": False}
+    finished = False
+    for raw in payloads:
+        if raw == "[DONE]":
+            finished = True
+            break
+        try:
+            event = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        if event.get("error"):
+            raise _stream_error(event, provider)
+        if isinstance(event.get("usage"), dict):
+            usage = read_usage(event["usage"])
+        for choice in event.get("choices") or []:
+            if not isinstance(choice, dict):
+                continue
+            if choice.get("finish_reason"):
+                finished = True
+            delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else {}
+            content = delta.get("content")
+            text = ""
+            if isinstance(content, str):
+                text = content
+            elif isinstance(content, list):
+                text = "".join(
+                    part.get("text", "") for part in content
+                    if isinstance(part, dict) and isinstance(part.get("text"), str)
+                )
+            if text:
+                parts.append(text)
+                yield ("delta", text)
+    if not finished:
+        raise ProviderError(_message_for("incomplete", provider), 502, "incomplete")
+    return "".join(parts), usage
+
+
+def _request_body(provider, model, instructions, prompt, max_output):
+    headers = {
+        "Authorization": "Bearer ",
+        "Content-Type": "application/json",
+        "Accept": "text/event-stream",
+    }
+    if provider == "xai":
+        return "/chat/completions", headers, {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": instructions},
+                {"role": "user", "content": prompt},
+            ],
+            "max_tokens": max_output,
+            "stream": True,
+            "stream_options": {"include_usage": True},
+        }
+    payload = {
+        "model": model,
+        "instructions": instructions,
+        "input": [{"role": "user", "content": prompt}],
+        "store": False,
+        "stream": True,
+    }
+    # Sign in with ChatGPT rejects max_output_tokens on the preview Responses route.
+    if provider == "openai":
+        payload["max_output_tokens"] = max_output
+    return "/responses", headers, payload
+
+
+def default_stream(url, headers, payload, cancel=None):
+    """Open a streaming POST. Returns (status, byte iterator)."""
+    timeout = httpx.Timeout(10.0, read=100.0)
+    client = httpx.Client(timeout=timeout, trust_env=False)
+    try:
+        response = client.send(client.build_request("POST", url, headers=headers, json=payload), stream=True)
+    except httpx.HTTPError as exc:
+        client.close()
+        raise ProviderError("The provider could not be reached. No other provider was contacted.", 502, "unreachable") from exc
+
+    def iterate():
+        try:
+            for piece in response.iter_raw():
+                if cancel is not None and cancel.is_set():
+                    return
+                if piece:
+                    yield piece
+        except httpx.HTTPError as exc:
+            if cancel is not None and cancel.is_set():
+                return
+            raise ProviderError("The provider could not be reached. No other provider was contacted.", 502, "unreachable") from exc
+        finally:
+            shutdown()
+
+    closed = {"done": False}
+
+    def shutdown():
+        if closed["done"]:
+            return
+        closed["done"] = True
+        try:
+            response.close()
+        except Exception:
+            pass
+        try:
+            client.close()
+        except Exception:
+            pass
+
+    generator = iterate()
+    generator.close_upstream = shutdown
+    return response.status_code, generator
+
+
+def _read_error_body(chunks):
+    parts = []
+    for part in chunks:
+        if isinstance(part, str):
+            parts.append(part.encode())
+        else:
+            parts.append(part or b"")
+    return b"".join(parts)
+
+
+def stream_model(provider, *, credential, model, instructions, prompt, max_output, base_url, post=None, cancel=None, on_open=None):
+    """Yield ('delta', text) tokens and return (text, usage).
+
+    Does not change `complete_model`. ChatGPT and OpenAI use the Responses API.
+    xAI uses Chat Completions. ChatGPT plan calls omit `max_output_tokens`.
+    """
+    if provider not in ("chatgpt", "openai", "xai"):
+        raise ProviderError("No live provider is selected.", 409, "disconnected")
+    if not credential:
+        raise ProviderError("The selected provider has no saved credential.", 409, "credential")
+    path, headers, payload = _request_body(provider, model, instructions, prompt, max_output)
+    headers = dict(headers)
+    headers["Authorization"] = "Bearer " + credential
+    url = base_url.rstrip("/") + path
+    if post is None:
+        status, chunks = default_stream(url, headers, payload, cancel)
+        if on_open is not None and hasattr(chunks, "close_upstream"):
+            on_open(chunks.close_upstream)
+    else:
+        status, chunks = post(url, headers, payload)
+    try:
+        if status >= 400:
+            _text, data = _decode(_read_error_body(chunks))
+            raise map_http_error(provider, status, data)
+        payloads = iter_sse_data(chunks)
+        if provider == "xai":
+            result = yield from iter_chat_completion(payloads, provider)
+        else:
+            result = yield from iter_responses(payloads, provider)
+        return result
+    finally:
+        close = getattr(chunks, "close", None)
+        if close:
+            try:
+                close()
+            except Exception:
+                pass
+
+
+def reserve_calls(plans, *, spent, cap, estimates):
+    """Decide which calls fit under the daily cap. Does not call a provider.
+
+    BYOK estimates are added in order so a later provider sees earlier
+    reservations. ChatGPT is not charged. A blocked provider does not remove
+    providers that still fit.
+    """
+    running = Decimal(spent)
+    admitted = []
+    errors = []
+    for provider in plans:
+        estimate = Decimal(estimates.get(provider) or 0)
+        if charges_byok(provider):
+            try:
+                cap_decision(running, estimate, cap)
+            except CapExceeded as exc:
+                errors.append({"provider": provider, "error": exc})
+                continue
+            running += estimate
+        admitted.append({"provider": provider, "estimate": estimate})
+    return admitted, errors
+
+
+def merge_provider_streams(jobs, cancel=None):
+    """Run provider generators together. One failure does not stop the others.
+
+    Each factory returns a generator of ('delta', text) that returns a result
+    via StopIteration. Cancel stops generators that have not been pulled again;
+    a provider already inside a yield checks the same event itself.
+    """
+    events = queue.Queue()
+    sentinel = object()
+    threads = []
+
+    def run(name, factory):
+        gen = None
+        try:
+            if cancel is not None and cancel.is_set():
+                events.put({"event": "error", "provider": name, "detail": "Stopped.", "status": 499, "code": "cancelled"})
+                return
+            gen = factory()
+            while True:
+                if cancel is not None and cancel.is_set():
+                    events.put({"event": "error", "provider": name, "detail": "Stopped.", "status": 499, "code": "cancelled"})
+                    return
+                try:
+                    item = next(gen)
+                except StopIteration as stop:
+                    events.put({"event": "done", "provider": name, "result": stop.value})
+                    return
+                if isinstance(item, tuple) and len(item) == 2 and item[0] == "delta":
+                    events.put({"event": "delta", "provider": name, "text": item[1]})
+        except ProviderError as exc:
+            events.put({
+                "event": "error", "provider": name, "detail": str(exc),
+                "status": exc.status, "code": exc.code,
+            })
+        except Exception:
+            events.put({
+                "event": "error", "provider": name,
+                "detail": "The model stopped before it finished.",
+                "status": 502, "code": "incomplete",
+            })
+        finally:
+            if gen is not None:
+                try:
+                    gen.close()
+                except Exception:
+                    pass
+            events.put(sentinel)
+
+    for name, factory in jobs:
+        thread = threading.Thread(target=run, args=(name, factory), daemon=True)
+        thread.start()
+        threads.append(thread)
+    pending = len(threads)
+    try:
+        while pending:
+            item = events.get()
+            if item is sentinel:
+                pending -= 1
+                continue
+            yield item
+    finally:
+        if cancel is not None:
+            cancel.set()
+        deadline = time.monotonic() + 2
+        for thread in threads:
+            remaining = deadline - time.monotonic()
+            thread.join(timeout=0.05 if remaining <= 0 else min(0.2, remaining))

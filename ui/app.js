@@ -117,7 +117,7 @@ function readAuthResult(){
   let params;try{params=new URLSearchParams(location.search)}catch(e){return}
   const flag=params.get('chatgpt');if(!flag)return;
   const reasons={plan_off:'Signed in, but ChatGPT plan usage is not enabled. Allow it on the consent screen, or use your own API key.',denied:'Sign-in was cancelled. Continue with ChatGPT to try again.',state:'That sign-in attempt did not match. Start again.',incomplete:'ChatGPT did not return a client registration. Start again. The saved host id will be reused.',exchange:'Token exchange failed. The client registration was kept. Start sign-in again.',identity:'The ID token could not be verified. No session was stored. Start again.'};
-  if(flag==='connected')notice('Signed in with ChatGPT.');else authMessage=reasons[flag]||'ChatGPT sign-in did not finish.';
+  if(flag==='connected'){notice('Signed in with ChatGPT.');if(providers&&providers.chatgpt&&providers.chatgpt.plan_usage_enabled&&selectedTarget()!=='chatgpt')saveActive('chatgpt',null).catch(e=>notice(e.message));}else authMessage=reasons[flag]||'ChatGPT sign-in did not finish.';
   try{history.replaceState(null,'',location.pathname)}catch(e){}
 }
 function usageLabel(turn){const usage=turn.usage||{};const cost=usage.billing==='chatgpt_plan'?'$0 extra':usage.estimated_usd!=null?'$'+Number(usage.estimated_usd).toFixed(4)+' estimated':'';return (usage.input_tokens||0)+' in / '+(usage.output_tokens||0)+' out'+(cost?' · '+cost:'')}
@@ -133,6 +133,7 @@ function groupTurns(rows){
 function linkedTaskIds(){const ids=new Set();for(const turn of chatRows){const id=turn.usage&&turn.usage.task_id;if(id)ids.add(String(id))}return ids}
 function renderChat(rows){
   chatRows=rows||[];
+  liveReplies.clear();liveGroup=null;
   const root=$('chat-log');root.replaceChildren();
   for(const group of groupTurns(rows)){
     const card=el('article','','task-card'+(group.turns.length>1?' fanout':''));
@@ -159,21 +160,162 @@ function deliveryStatus(result){
   const head=replied.length?replied.join(', ')+' replied.':'No live model replied.';
   return (head+queued+(problems.length?' '+problems.join(' '):'')).trim();
 }
+function bindStream(control){streamControl=control}
+function cancelStream(){if(streamControl){const control=streamControl;streamControl=null;control.abort()}}
+function setStreamBusy(on){$('stop-stream').hidden=!on;$('task-create').hidden=!!on;if(!on)$('task-create').disabled=false;syncCollabButton()}
+function streamHeaders(){const headers=authHeaders(true);headers.Accept='text/event-stream';return headers}
+function parseSseBlock(block){
+  let event='message',dataLines=[];
+  for(const line of String(block||'').split(/\r?\n/)){
+    if(!line||line.startsWith(':'))continue;
+    const cut=line.indexOf(':');
+    const field=cut<0?line:line.slice(0,cut);
+    let value=cut<0?'':line.slice(cut+1);
+    if(value.startsWith(' '))value=value.slice(1);
+    if(field==='event')event=value;
+    else if(field==='data')dataLines.push(value);
+  }
+  if(!dataLines.length)return null;
+  try{return {event,data:JSON.parse(dataLines.join('\n'))}}catch(e){return null}
+}
+function beginLiveCards(prompt,targets){
+  const list=Array.isArray(targets)?targets:[];
+  const card=el('article','','task-card live'+(list.length>1?' fanout':''));
+  if(prompt)card.append(el('div',prompt,'task-user'));
+  liveGroup=card;
+  for(const target of list)ensureLiveReply(target.provider||target,target.model||'');
+  $('chat-log').append(card);
+  $('chat-empty').hidden=true;
+  $('stream').scrollTop=$('stream').scrollHeight;
+  return card;
+}
+function ensureLiveReply(provider,model){
+  if(liveReplies.has(provider))return liveReplies.get(provider);
+  if(!liveGroup){beginLiveCards('',[{provider:provider,model:model||''}]);return liveReplies.get(provider)}
+  const card=liveGroup;
+  const meta=el('div','','task-meta'),who=el('span',providerLabel(provider)+(model?' · '+model:'')),state=el('span','Streaming','task-state live-state');
+  meta.append(who,state);
+  const answer=el('div','','entry');
+  answer.append(el('strong',providerLabel(provider)));
+  const text=el('span','','stream-text'),cursor=el('span','','stream-cursor');
+  cursor.setAttribute('aria-hidden','true');
+  const body=el('div','','stream-body');
+  body.append(text,cursor);
+  answer.append(body);
+  card.append(meta,answer);
+  const reply={card,state,text,cursor,answer,model:model||''};
+  liveReplies.set(provider,reply);
+  return reply;
+}
+function appendLiveDelta(provider,text){
+  const reply=liveReplies.get(provider)||ensureLiveReply(provider,'');
+  reply.text.textContent+=text||'';
+  reply.cursor.hidden=false;
+  reply.state.textContent='Streaming';
+  $('stream').scrollTop=$('stream').scrollHeight;
+}
+function failLiveCard(provider,detail){
+  const reply=liveReplies.get(provider)||ensureLiveReply(provider,'');
+  reply.cursor.hidden=true;
+  reply.state.textContent='Failed';
+  reply.state.className='task-state';
+  if(!reply.text.textContent)reply.text.textContent=detail||'The model stopped before it finished.';
+  else reply.answer.append(el('small',detail||'Stopped.','stream-error'));
+}
+async function readSse(response,onEvent){
+  let buffer='',decoder=null;
+  const decode=value=>{
+    if(typeof value==='string')return value;
+    if(!decoder){if(typeof TextDecoder==='undefined')return '';decoder=new TextDecoder()}
+    return decoder.decode(value,{stream:true});
+  };
+  const consume=async chunk=>{
+    buffer+=chunk;
+    let idx;
+    while((idx=buffer.indexOf('\n\n'))>=0){
+      const parsed=parseSseBlock(buffer.slice(0,idx));
+      buffer=buffer.slice(idx+2);
+      if(parsed)await onEvent(parsed);
+    }
+  };
+  const body=response.body;
+  if(body&&typeof body.getReader==='function'){
+    const reader=body.getReader();
+    while(true){
+      const step=await reader.read();
+      if(step.done)break;
+      await consume(decode(step.value));
+    }
+  }else if(body&&typeof body[Symbol.asyncIterator]==='function'){
+    for await(const chunk of body)await consume(decode(chunk));
+  }else if(typeof response.text==='function'){
+    await consume(await response.text());
+  }
+  if(buffer.trim())await consume(buffer+'\n\n');
+}
+async function onStreamEvent(msg,state){
+  const data=msg.data||{};
+  if(msg.event==='ready'){
+    const targets=(data.providers||[]).map(item=>typeof item==='string'?{provider:item,model:''}:{provider:item.provider,model:item.model||''});
+    beginLiveCards(state.prompt,targets);
+    if(data.task){state.queued=data.task;if(data.task.id)taskFilter=data.task.id;try{await loadTasks(true)}catch(e){}}
+  }else if(msg.event==='delta'){
+    appendLiveDelta(data.provider,data.text||'');
+  }else if(msg.event==='done'&&data.turn){
+    state.finished.push(data.turn);
+    const reply=liveReplies.get(data.provider||data.turn.provider);
+    if(reply){reply.cursor.hidden=true;reply.state.textContent='Done';reply.state.className='task-state';if(data.turn.response)reply.text.textContent=data.turn.response}
+  }else if(msg.event==='error'){
+    state.errors.push({provider:data.provider,detail:data.detail||'The model stopped before it finished.'});
+    failLiveCard(data.provider,data.detail);
+  }else if(msg.event==='end'&&Array.isArray(data.errors)){
+    state.errors=data.errors;
+  }
+}
 async function sendLive(){
   const id=current,prompt=$('task-objective').value.trim();if(!prompt)return;
   const target=selectedTarget();
-  taskBusy=true;$('task-create').disabled=true;$('task-status').textContent=target==='all'?'Contacting connected models…':'Contacting the selected model…';
+  const state={prompt,finished:[],errors:[],queued:null,stopped:false};
+  const control=typeof AbortController==='undefined'?{abort(){},signal:undefined}:new AbortController();
+  bindStream(control);
+  taskBusy=true;setStreamBusy(true);
+  $('task-status').textContent=target==='all'?'Streaming connected models…':'Streaming the reply…';
   try{
-    const result=await api('/projects/'+id+'/chat',{prompt,include_notes:!!$('include-memory').checked,model:target==='all'?null:(providers.active.model||null),target});
-    if(id!==current)return;
-    $('task-objective').value='';$('task-status').textContent=deliveryStatus(result);
-    try{await loadChat()}catch(e){$('task-status').textContent=e.message}
-    if(result&&result.task){taskFilter=result.task.id;try{await loadTasks(true)}catch(e){$('task-status').textContent=e.message}}
-    try{await loadProviders()}catch(e){}
-    $('stream').scrollTop=$('stream').scrollHeight;
-  }catch(e){if(id===current)$('task-status').textContent=e.message}
-  finally{taskBusy=false;$('task-create').disabled=false;syncCollabButton()}
+    const response=await fetch('/api/projects/'+id+'/chat/stream',{method:'POST',credentials:'same-origin',headers:streamHeaders(),body:JSON.stringify({prompt,include_notes:!!$('include-memory').checked,model:target==='all'?null:(providers.active.model||null),target}),signal:control.signal});
+    if(!response.ok){
+      let detail='Request failed';
+      try{const body=await response.json();if(typeof body.detail==='string')detail=body.detail}catch(e){}
+      if(response.status===401){showSignedOut();throw Error(detail)}
+      throw Error(detail);
+    }
+    const type=(response.headers&&response.headers.get&&response.headers.get('content-type'))||'';
+    if(type.indexOf('text/event-stream')<0){
+      const body=await response.json();
+      if(id!==current)return;
+      $('task-objective').value='';
+      $('task-status').textContent=deliveryStatus(body&&body.turns?body:{turns:[body],task:null,errors:[]});
+      if(body&&body.task){taskFilter=body.task.id;await loadTasks(true)}
+      return;
+    }
+    if(id===current)$('task-objective').value='';
+    await readSse(response,msg=>onStreamEvent(msg,state));
+    if(id===current&&!state.stopped)$('task-status').textContent=deliveryStatus({turns:state.finished,task:state.queued,errors:state.errors});
+  }catch(e){
+    if(e&&e.name==='AbortError'){state.stopped=true;if(id===current)$('task-status').textContent='Stopped.'}
+    else if(id===current)$('task-status').textContent=e.message;
+  }finally{
+    bindStream(null);setStreamBusy(false);taskBusy=false;
+    if(id===current){
+      try{await loadChat()}catch(e){if(!state.stopped)$('task-status').textContent=e.message}
+      if(state.queued){try{await loadTasks(true)}catch(e){}}
+      try{await loadProviders()}catch(e){}
+      $('stream').scrollTop=$('stream').scrollHeight;
+    }
+  }
 }
+$('stop-stream').hidden=true;
+$('stop-stream').onclick=()=>cancelStream();
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&streamControl){e.preventDefault();cancelStream()}});
 function syncCollabButton(){
   const button=$('collab-run');
   if(!button)return;
@@ -388,7 +530,7 @@ $('handoff-form').onsubmit=async e=>{
   finally{handoffBusy=false;$('handoff-create').disabled=false}
 };
 // One prompt, one conversation stream. Only local GETs are polled.
-let taskBusy=false, refreshing=false, taskSignature='', proposalSignature='', pendingTasks=0, pendingProposals=0, taskCount=0, chatRows=[];
+let taskBusy=false, refreshing=false, taskSignature='', proposalSignature='', pendingTasks=0, pendingProposals=0, taskCount=0, chatRows=[], streamControl=null, liveGroup=null, liveReplies=new Map();
 function applyTaskFilter(){
   for(const card of $('tasks').children)card.hidden=taskFilter!=='all'&&card.dataset.taskId!==taskFilter;
   for(const button of $('recent-chats').children)button.classList.toggle('selected',button.dataset.taskId===taskFilter&&!$('workspace').hidden);

@@ -1,4 +1,7 @@
+import asyncio
 import os
+import queue
+import threading
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -6,7 +9,7 @@ from decimal import Decimal
 from urllib.parse import urlparse
 from uuid import UUID, uuid4
 from fastapi import FastAPI, HTTPException, Request, Response
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from psycopg.errors import UniqueViolation
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
@@ -36,8 +39,9 @@ from spend import (
 )
 from providers import (
     ProviderError, assemble_prompt, assign_active, bounded_text, complete_model,
-    connection_view, fetch_model_list, guarded_estimate, https_base, priced_models,
-    proposal_draft, remembered_model, resolve_active, route_targets, run_fanout, settle_usage,
+    connection_view, encode_sse, fetch_model_list, guarded_estimate, https_base,
+    merge_provider_streams, priced_models, proposal_draft, remembered_model, reserve_calls,
+    resolve_active, route_targets, run_fanout, settle_usage, stream_model,
 )
 from collab import (
     PROPOSAL_SOURCE as COLLAB_PROPOSAL_SOURCE,
@@ -1036,6 +1040,334 @@ def chat(project_id: str, body: ChatBody, request: Request):
         "task": task,
         "errors": [{"provider": item["provider"], "detail": item["detail"]} for item in errors],
     }
+
+
+def _jsonable(value):
+    if isinstance(value, dict):
+        return {key: _jsonable(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(item) for item in value]
+    if isinstance(value, UUID):
+        return str(value)
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, Decimal):
+        return money(value)
+    return value
+
+
+@app.post('/api/projects/{project_id}/chat/stream')
+async def chat_stream(project_id: str, body: ChatBody, request: Request):
+    """Stream live tokens as Server-Sent Events. The JSON chat route stays unchanged."""
+    user = actor(request)
+    view, state = provider_snapshot(user['id'])
+    requested = body.target or resolve_active(state)
+    try:
+        targets = route_targets(requested, **_readiness(state, view))
+    except ProviderError as exc:
+        raise HTTPException(exc.status, str(exc))
+    live = [name for name in targets if name != "mcp"]
+    bundle = requested == "all"
+    if not live:
+        raise HTTPException(409, "No live model is selected. The prompt was not sent.")
+    plans = []
+    early = []
+    for provider in live:
+        available = view["models"].get(provider) or []
+        explicit = None if bundle else body.model
+        try:
+            chosen = remembered_model(state, provider, available, explicit)
+        except ProviderError as exc:
+            if not bundle:
+                raise HTTPException(exc.status, str(exc))
+            early.append({"provider": provider, "detail": str(exc), "status": exc.status})
+            continue
+        if charges_byok(provider) and rates_for(chosen) is None:
+            message = f"No local price for {chosen}. The API call was not sent."
+            if not bundle:
+                raise HTTPException(400, message)
+            early.append({"provider": provider, "detail": message, "status": 400})
+            continue
+        plans.append((provider, chosen))
+    if not plans and not bundle:
+        raise HTTPException(409, "The selected provider is not ready. Nothing was sent.")
+    cfg = runtime_settings()
+    with db() as c:
+        key = project_owned(c, project_id, user['id'])
+        notes = []
+        if body.include_notes:
+            notes = [row["body"] for row in c.execute(
+                "SELECT body FROM notes WHERE project_id=%s AND user_id=%s ORDER BY created_at DESC, id DESC LIMIT 20",
+                (key, user['id']),
+            ).fetchall()]
+    try:
+        packed = assemble_prompt(body.prompt, notes, body.include_notes)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+    estimates = {}
+    priced = []
+    for provider, chosen in plans:
+        if charges_byok(provider):
+            try:
+                estimates[provider] = guarded_estimate(chosen, packed["instructions"], packed["prompt"], cfg["max_output"])
+            except ProviderError as exc:
+                if not bundle:
+                    raise HTTPException(exc.status, str(exc))
+                early.append({"provider": provider, "detail": str(exc), "status": exc.status})
+                continue
+        else:
+            estimates[provider] = Decimal("0")
+        priced.append((provider, chosen))
+
+    admitted_pairs = []
+    with db() as c:
+        c.execute("SELECT pg_advisory_xact_lock(872341)")
+        totals = usage_totals(c, user['id'])
+        admitted, blocked = reserve_calls(
+            [provider for provider, _chosen in priced],
+            spent=totals["byok_daily_usd"], cap=cfg["cap"], estimates=estimates,
+        )
+        allowed = {item["provider"]: item["estimate"] for item in admitted}
+        running = totals["byok_daily_usd"]
+        for provider, chosen in priced:
+            if provider not in allowed:
+                continue
+            estimate = allowed[provider]
+            reservation = None
+            if charges_byok(provider):
+                try:
+                    cap_decision(running, estimate, cfg["cap"])
+                except CapExceeded as exc:
+                    early.append({"provider": provider, "detail": str(exc), "status": 402})
+                    continue
+                running += estimate
+                reservation = c.execute(
+                    """INSERT INTO provider_usage (id, project_id, user_id, provider, billing, model, input_tokens, output_tokens, estimated_usd)
+                       VALUES (%s,%s,%s,%s,'byok',%s,0,0,%s) RETURNING id""",
+                    (uuid4(), key, user['id'], provider, chosen, estimate),
+                ).fetchone()["id"]
+            admitted_pairs.append((provider, chosen, estimate, reservation))
+        for item in blocked:
+            if any(error["provider"] == item["provider"] for error in early):
+                continue
+            early.append({"provider": item["provider"], "detail": str(item["error"]), "status": 402})
+
+    task = None
+    fanout = str(uuid4()) if bundle else None
+    if bundle:
+        try:
+            title = " ".join(packed["prompt"].split())[:116]
+            with db() as c:
+                task = insert_claude_task(c, key, user['id'], title, packed["prompt"], "Claude")
+        except HTTPException as exc:
+            _status, detail = _error_text(exc)
+            early.append({"provider": "mcp", "detail": detail, "status": _status})
+    if not admitted_pairs and task is None:
+        status = early[0]["status"] if early else 409
+        if len(early) > 1:
+            detail = " ".join(f"{item['provider']}: {item['detail']}" for item in early)
+        else:
+            detail = early[0]["detail"] if early else "Nothing was sent."
+        raise HTTPException(status, detail)
+
+    task_id = task["id"] if task else None
+    cancel = threading.Event()
+    closers = []
+    closers_lock = threading.Lock()
+
+    def add_closer(fn):
+        with closers_lock:
+            closers.append(fn)
+
+    def close_upstreams():
+        with closers_lock:
+            fns = list(closers)
+        for fn in fns:
+            try:
+                fn()
+            except Exception:
+                pass
+
+    def open_provider_stream(provider, chosen):
+        produced = {"yes": False}
+
+        def once():
+            try:
+                if provider == "chatgpt":
+                    token = usable_access_token(
+                        state_store(user['id']), endpoints=oauth_endpoints(), resource=resource_from(os.environ),
+                        jwks=signing_keys(), now=time.time(),
+                    )
+                    credential, base = token, cfg["openai_base"]
+                elif provider == "xai":
+                    credential, base = configured_key(state_store(user['id']).read(), "xai"), cfg["xai_base"]
+                else:
+                    credential, base = configured_key(state_store(user['id']).read(), "openai"), cfg["openai_base"]
+            except OAuthError as exc:
+                raise ProviderError(str(exc), 401, "unauthorized") from exc
+            return stream_model(
+                provider, credential=credential, model=chosen, instructions=packed["instructions"],
+                prompt=packed["prompt"], max_output=cfg["max_output"], base_url=base,
+                cancel=cancel, on_open=add_closer,
+            )
+
+        def pull(gen):
+            while True:
+                if cancel.is_set():
+                    raise ProviderError("Stopped.", 499, "cancelled")
+                try:
+                    item = next(gen)
+                except StopIteration as stop:
+                    return stop.value
+                produced["yes"] = True
+                yield item
+
+        gen = None
+        try:
+            gen = once()
+            return (yield from pull(gen))
+        except ProviderError as exc:
+            if produced["yes"] or cancel.is_set() or exc.status != 401 or provider != "chatgpt":
+                raise
+        finally:
+            if gen is not None:
+                gen.close()
+                gen = None
+        _JWKS["value"] = None
+        try:
+            refresh_login(
+                state_store(user['id']), endpoints=oauth_endpoints(), resource=resource_from(os.environ),
+                jwks=signing_keys(), now=time.time(), force=True,
+            )
+        except OAuthError as exc:
+            raise ProviderError(str(exc), 401, "unauthorized") from exc
+        gen = once()
+        try:
+            return (yield from pull(gen))
+        finally:
+            gen.close()
+
+    def save_turn(provider, chosen, estimate, reservation, text, usage):
+        text = bounded_text(text)
+        cost = settle_usage(provider, chosen, usage, estimate)
+        billing = "chatgpt_plan" if provider == "chatgpt" else "byok"
+        usage_json = {
+            "input_tokens": usage["input_tokens"], "output_tokens": usage["output_tokens"],
+            "estimated_usd": money(cost), "billing": billing, "reported": bool(usage.get("reported")),
+            "model": chosen, "provider": provider,
+        }
+        if fanout:
+            usage_json["fanout"] = fanout
+        if task_id:
+            usage_json["task_id"] = str(task_id)
+        with db() as c:
+            if reservation:
+                c.execute(
+                    "UPDATE provider_usage SET input_tokens=%s, output_tokens=%s, estimated_usd=%s WHERE id=%s AND user_id=%s",
+                    (usage["input_tokens"], usage["output_tokens"], cost, reservation, user['id']),
+                )
+            elif provider == "chatgpt":
+                c.execute(
+                    """INSERT INTO provider_usage (id, project_id, user_id, provider, billing, model, input_tokens, output_tokens, estimated_usd)
+                       VALUES (%s,%s,%s,'chatgpt','chatgpt_plan',%s,%s,%s,0)""",
+                    (uuid4(), key, user['id'], chosen, usage["input_tokens"], usage["output_tokens"]),
+                )
+            return c.execute(
+                """INSERT INTO chat_turns (id, project_id, user_id, provider, model, prompt, response, usage)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
+                (uuid4(), key, user['id'], provider, chosen, packed["prompt"], text, Jsonb(usage_json)),
+            ).fetchone()
+
+    def iter_saved_stream(provider, chosen, estimate, reservation):
+        saved = False
+        try:
+            text, usage = yield from open_provider_stream(provider, chosen)
+            turn = save_turn(provider, chosen, estimate, reservation, text, usage)
+            saved = True
+            try:
+                remember_choice(user['id'], provider, chosen, not bundle)
+            except Exception:
+                pass
+            return _jsonable(turn)
+        finally:
+            if not saved:
+                drop_reservation(reservation)
+
+    jobs = []
+    for provider, chosen, estimate, reservation in admitted_pairs:
+        def factory(provider=provider, chosen=chosen, estimate=estimate, reservation=reservation):
+            return iter_saved_stream(provider, chosen, estimate, reservation)
+        jobs.append((provider, factory))
+
+    async def generate():
+        task_view = None
+        if task is not None:
+            task_view = _jsonable(dict(task))
+            task_view["submissions"] = []
+        ready = {
+            "providers": [{"provider": provider, "model": chosen} for provider, chosen, _estimate, _reservation in admitted_pairs],
+            "fanout": fanout,
+            "task": task_view,
+        }
+        errors = [{"provider": item["provider"], "detail": item["detail"]} for item in early]
+        try:
+            yield encode_sse("ready", ready)
+            for item in early:
+                yield encode_sse("error", {"provider": item["provider"], "detail": item["detail"], "status": item["status"]})
+            outbox = queue.Queue()
+
+            def pump():
+                try:
+                    for event in merge_provider_streams(jobs, cancel=cancel):
+                        outbox.put(event)
+                except Exception:
+                    outbox.put({
+                        "event": "error", "provider": "model",
+                        "detail": "The model stopped before it finished.", "status": 502, "code": "incomplete",
+                    })
+                finally:
+                    outbox.put(None)
+
+            threading.Thread(target=pump, daemon=True).start()
+
+            def take():
+                return outbox.get(timeout=0.3)
+
+            while True:
+                if await request.is_disconnected():
+                    cancel.set()
+                    close_upstreams()
+                    break
+                try:
+                    event = await asyncio.get_running_loop().run_in_executor(None, take)
+                except queue.Empty:
+                    continue
+                if event is None:
+                    break
+                if event["event"] == "done":
+                    turn = event.get("result")
+                    payload = {"provider": event["provider"], "turn": turn}
+                elif event["event"] == "error":
+                    errors.append({"provider": event["provider"], "detail": event["detail"]})
+                    payload = {"provider": event["provider"], "detail": event["detail"], "status": event.get("status", 502)}
+                else:
+                    payload = {"provider": event["provider"], "text": event.get("text") or ""}
+                yield encode_sse(event["event"], payload)
+            yield encode_sse("end", {"errors": errors})
+        finally:
+            cancel.set()
+            close_upstreams()
+
+    return StreamingResponse(
+        generate(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-store",
+            "X-Accel-Buffering": "no",
+            "Connection": "keep-alive",
+        },
+    )
 
 @app.post('/api/projects/{project_id}/chat/{turn_id}/propose', status_code=201)
 def propose_chat(project_id: str, turn_id: str, request: Request):

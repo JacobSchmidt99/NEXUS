@@ -85,6 +85,19 @@ class SpendTests(unittest.TestCase):
         self.assertLess(chat.index("cap_decision"), chat.index("call_provider"))
         self.assertLess(chat.index("charges_byok"), chat.index("call_provider"))
         self.assertLess(chat.index("insert_claude_task"), chat.index("run_fanout"))
+        stream = text.split("async def chat_stream(", 1)[1].split("\ndef propose_chat(", 1)[0]
+        self.assertLess(stream.index("reserve_calls"), stream.index("stream_model"))
+        self.assertLess(stream.index("cap_decision"), stream.index("stream_model"))
+        self.assertLess(stream.index("charges_byok"), stream.index("stream_model"))
+        self.assertLess(stream.index("insert_claude_task"), stream.index("merge_provider_streams"))
+        self.assertIn("text/event-stream", stream)
+        self.assertIn("X-Accel-Buffering", stream)
+        conf = Path(__file__).resolve().parents[1].joinpath("ui", "default.conf").read_text(encoding="utf-8")
+        start = conf.index("location ~ ^/api/projects/")
+        block = conf[start:conf.index("location /api/", start)]
+        self.assertIn("proxy_buffering off;", block)
+        self.assertIn("X-Accel-Buffering", block)
+        self.assertIn("gzip off;", block)
         propose = text.split("def propose_chat(", 1)[1]
         self.assertNotIn("INSERT INTO notes", propose)
         self.assertIn("memory_proposals", propose)
