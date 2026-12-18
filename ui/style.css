@@ -30,4 +30,20 @@ a.quiet{display:inline-block;text-decoration:none;padding:9px 15px;border-radius
 .stream-error{color:#f0c6a1;display:block;margin-top:6px}
 @keyframes nexus-caret{50%{opacity:0}}
 @media(prefers-reduced-motion:reduce){.stream-cursor{animation:none;opacity:.85}}
-@media(max-width:620px){.composer-actions{align-items:flex-end}.active-provider-field{margin-bottom:10px}.task-card.live{padding-left:8px}}
+@media(max-width:620px){.composer-actions{align-items:flex-end}.active-provider-field{margin-bottom:10px}.task-card.live{padding-left:8px}.collab-trigger{padding:6px 8px}}
+
+/* Collaboration: Draft, Critique, Synthesize. Kept apart from the settings cards. */
+.composer-actions{flex-wrap:wrap}
+.collab-trigger{padding:7px 10px;white-space:nowrap}
+.collab-panel{display:flex;flex-direction:column;gap:14px;margin:8px 0 18px}
+.collab-run{border:1px solid var(--line);border-radius:14px;background:#12141b;padding:2px 14px 12px}
+.collab-run>summary,.collab-round>summary{cursor:pointer;padding:12px 0;font-weight:600;color:#e6e8ef}
+.collab-round{border-top:1px solid #23252d;margin-top:4px}
+.collab-round>summary{font-weight:550;color:#c5c8d2;font-size:13px}
+.collab-card{border:1px solid #2c2e38;border-radius:12px;padding:12px 14px;margin:8px 0;background:#101116}
+.collab-card strong{display:block;margin-bottom:6px}
+.collab-card div{white-space:pre-wrap;overflow-wrap:anywhere}
+.collab-card.error{border-color:#6a4538;background:#1a1412}
+.collab-card.synthesis{border-color:#3d6b52;background:#101814}
+.collab-error{color:#f0c6a1;margin:8px 0 0}
+.collab-run .task-user{margin-top:4px}

@@ -2,12 +2,20 @@
 from pathlib import Path
 
 
-def migration_file():
+def migration_dir():
     here = Path(__file__).resolve().parent
-    for path in (here.parent / 'migrations' / '0003_auth.sql', here / 'migrations' / '0003_auth.sql'):
-        if path.is_file():
+    for path in (here.parent / 'migrations', here / 'migrations'):
+        if (path / '0003_auth.sql').is_file():
             return path
     raise FileNotFoundError('migrations/0003_auth.sql was not found')
+
+
+def migration_file():
+    return migration_dir() / '0003_auth.sql'
+
+
+def migration_files():
+    return sorted(path for path in migration_dir().glob('*.sql') if path.is_file())
 
 
 def sql_statements(script):
@@ -73,5 +81,6 @@ def sql_statements(script):
 
 
 def apply_migrations(conn):
-    for statement in sql_statements(migration_file().read_text(encoding='utf-8')):
-        conn.execute(statement)
+    for path in migration_files():
+        for statement in sql_statements(path.read_text(encoding='utf-8')):
+            conn.execute(statement)

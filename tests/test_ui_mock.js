@@ -10,7 +10,7 @@ class Element{
 const ids={};for(const m of html.matchAll(/id="([^"]+)"/g)){assert(!ids[m[1]],'duplicate ID');ids[m[1]]=new Element();}
 for(const m of js.matchAll(/\$\('([^']+)'\)/g))assert(ids[m[1]],'missing ID '+m[1]);
 const nav=[];
-const project='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',now='2026-12-16T04:50:00Z', tasks=[],notes=[],proposals=[],calls=[],turns=[];
+const project='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',now='2026-12-16T04:50:00Z', tasks=[],notes=[],proposals=[],calls=[],turns=[],collabRuns=[];
 let stopShown=false;
 function sseFrame(event,data){return 'event: '+event+'\ndata: '+JSON.stringify(data)+'\n\n'}
 function streamResponse(data){
@@ -45,6 +45,26 @@ const fetch=async (url,opts={})=>{const method=opts.method||'GET',data=opts.body
  else if(url.endsWith('/history'))out={notes,sessions:[]};
  else if(url.endsWith('/handoffs'))out=[];
  else if(url.endsWith('/proposals'))out=proposals;
+ else if(url.endsWith('/collab')&&method==='POST'){
+  const self=data.target!=='all';
+  const provider=self?(data.target||'chatgpt'):'chatgpt';
+  out={id:data.id,prompt:data.prompt,include_notes:!!data.include_notes,status:'completed',self_critique:self,synthesizer:{provider,model:'gpt-test'},synthesis:self?'final alone':'final together',task_id:self?null:'abababab-abab-abab-abab-abababababab',task_error:null,error:null,created_at:now,rounds:[
+    {round:1,role:'draft',label:'Round 1 — Drafts',outputs:[
+      {provider:'chatgpt',model:'gpt-test',status:'ok',body:self?'solo draft':'gpt draft',error:null,usage:{input_tokens:1,output_tokens:1,estimated_usd:'0',billing:'chatgpt_plan'},card_label:(self?'Draft':'Draft')+' · ChatGPT plan · gpt-test'},
+      ...(self?[]:[{provider:'xai',model:'grok-4.7',status:'error',body:null,error:'Daily API spend cap reached.',usage:{},card_label:'Draft · xAI · grok-4.7'}])
+    ]},
+    {round:2,role:'critique',label:self?'Round 2 — Self-critique':'Round 2 — Critiques',outputs:[
+      {provider:'chatgpt',model:'gpt-test',status:'ok',body:self?'solo critique':'gpt critique',error:null,usage:{input_tokens:2,output_tokens:2,estimated_usd:'0',billing:'chatgpt_plan'},card_label:(self?'Self-critique':'Critique')+' · ChatGPT plan · gpt-test'}
+    ]},
+    {round:3,role:'synthesis',label:'Final synthesis',outputs:[
+      {provider,model:'gpt-test',status:'ok',body:self?'final alone':'final together',error:null,usage:{input_tokens:3,output_tokens:3,estimated_usd:'0',billing:'chatgpt_plan'},card_label:'Final synthesis · ChatGPT plan · gpt-test'}
+    ]}
+  ]};
+  collabRuns.unshift(out);
+ }
+ else if(url.endsWith('/collab'))out=collabRuns;
+ else if(url.includes('/collab/')&&url.endsWith('/cancel'))out={id:data&&data.id,status:'cancelled',prompt:'',include_notes:false,self_critique:false,synthesizer:null,synthesis:null,task_id:null,task_error:null,error:null,rounds:[],created_at:now};
+ else if(url.includes('/collab/')&&url.endsWith('/propose')){proposals.push({id:'99999999-9999-9999-9999-999999999999',status:'pending',source:'NEXUS collaboration synthesis',body:'final alone',created_at:now});out=proposals.at(-1)}
  else if(url.endsWith('/propose')){proposals.push({id:'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee',status:'pending',source:'NEXUS chat',body:'model reply',created_at:now});out=proposals.at(-1)}
  else if(url.endsWith('/chat/stream')&&method==='POST'){if(ids['stop-stream'].hidden===false&&ids['task-create'].hidden===true)stopShown=true;return streamResponse(data)}
  else if(url.endsWith('/chat')&&method==='POST'&&data.target==='all'){
@@ -64,13 +84,13 @@ const fetch=async (url,opts={})=>{const method=opts.method||'GET',data=opts.body
  else throw Error('unexpected route '+url);
  return {ok:true,json:async()=>JSON.parse(JSON.stringify(out))};
 };
-const ctx={document:{getElementById:id=>ids[id],createElement:tag=>new Element(tag),querySelectorAll:()=>nav,querySelector:()=>null,addEventListener(){},hidden:false},fetch,navigator:{clipboard:{writeText:async()=>{}}},window:{confirm:()=>true},localStorage:{getItem:()=>null,setItem(){}},location:{search:'',pathname:'/',assign(url){this.assigned=url}},history:{replaceState(){}},URL,URLSearchParams,AbortController,TextDecoder,matchMedia:()=>({matches:false,addEventListener(){}}),ResizeObserver:class{observe(){}},requestAnimationFrame:()=>1,cancelAnimationFrame(){},setInterval(){},devicePixelRatio:1,console};
+const ctx={document:{getElementById:id=>ids[id],createElement:tag=>new Element(tag),querySelectorAll:()=>nav,querySelector:()=>null,addEventListener(){},hidden:false},fetch,navigator:{clipboard:{writeText:async()=>{}}},window:{confirm:()=>true},localStorage:{getItem:()=>null,setItem(){}},location:{search:'',pathname:'/',assign(url){this.assigned=url}},history:{replaceState(){}},URL,URLSearchParams,AbortController,TextDecoder,matchMedia:()=>({matches:false,addEventListener(){}}),ResizeObserver:class{observe(){}},requestAnimationFrame:()=>1,cancelAnimationFrame(){},setInterval(){},clearInterval(){},devicePixelRatio:1,console};
 vm.createContext(ctx);vm.runInContext(js,ctx);
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 function find(root,text){if(root.textContent===text)return root;for(const child of root.children){const f=find(child,text);if(f)return f}}
 function boot(fetchImpl,search=''){
  const local={};for(const m of html.matchAll(/id="([^"]+)"/g))local[m[1]]=new Element();
- const context={document:{getElementById:id=>local[id],createElement:tag=>new Element(tag),querySelectorAll:()=>[],querySelector:()=>null,addEventListener(){},hidden:false},fetch:fetchImpl,navigator:{clipboard:{writeText:async()=>{}}},window:{confirm:()=>true},localStorage:{getItem:()=>null,setItem(){}},location:{search:search||'',pathname:'/',assign(){}},history:{replaceState(){}},URL,URLSearchParams,AbortController,TextDecoder,matchMedia:()=>({matches:false,addEventListener(){}}),ResizeObserver:class{observe(){}},requestAnimationFrame:()=>1,cancelAnimationFrame(){},setInterval(){},devicePixelRatio:1,console};
+ const context={document:{getElementById:id=>local[id],createElement:tag=>new Element(tag),querySelectorAll:()=>[],querySelector:()=>null,addEventListener(){},hidden:false},fetch:fetchImpl,navigator:{clipboard:{writeText:async()=>{}}},window:{confirm:()=>true},localStorage:{getItem:()=>null,setItem(){}},location:{search:search||'',pathname:'/',assign(){}},history:{replaceState(){}},URL,URLSearchParams,AbortController,TextDecoder,matchMedia:()=>({matches:false,addEventListener(){}}),ResizeObserver:class{observe(){}},requestAnimationFrame:()=>1,cancelAnimationFrame(){},setInterval(){},clearInterval(){},devicePixelRatio:1,console};
  vm.createContext(context);vm.runInContext(js,context);
  return {ids:local,flush:()=>new Promise(resolve=>setImmediate(resolve))};
 }
@@ -200,7 +220,7 @@ function boot(fetchImpl,search=''){
   if(url==='/api/providers'||url.startsWith('/api/providers?'))return json(granted);
   if(url==='/api/projects')return json([]);
   if(url.endsWith('/history'))return json({notes:[],sessions:[]});
-  if(url.endsWith('/handoffs')||url.endsWith('/proposals')||url.endsWith('/tasks')||url.endsWith('/chat'))return json([]);
+  if(url.endsWith('/handoffs')||url.endsWith('/proposals')||url.endsWith('/collab')||url.endsWith('/tasks')||url.endsWith('/chat'))return json([]);
   throw Error('unexpected connected route '+url);
  },'?chatgpt=connected');
  await connected.flush();await connected.flush();
@@ -209,6 +229,45 @@ function boot(fetchImpl,search=''){
  assert.equal(connected.ids['llm-target'].value,'chatgpt');
  assert(connected.ids.notice.textContent.includes('Signed in with ChatGPT'));
  console.log('Mock DOM: ChatGPT plan grant selects the provider passed.');
+ assert.equal(ids['collab-run'].disabled,false);
+ const collabChatPosts=()=>calls.filter(x=>x.url.endsWith('/chat')&&x.method==='POST').length;
+ const beforeCollab=collabChatPosts();
+ ids['include-memory'].checked=true;
+ ids['task-objective'].value='Compare two approaches';
+ await ids['collab-run'].onclick();
+ await flush();
+ assert.equal(collabChatPosts(),beforeCollab,'Collaborate must not post a normal chat');
+ const collabPost=calls.filter(x=>x.url.endsWith('/collab')&&x.method==='POST').at(-1);
+ assert.equal(collabPost.data.target,'chatgpt');
+ assert.equal(collabPost.data.prompt,'Compare two approaches');
+ assert.equal(collabPost.data.include_notes,true);
+ assert.equal(collabPost.data.model,null);
+ assert(find(ids['collab-panel'],'Round 1 — Drafts'));
+ assert(find(ids['collab-panel'],'Round 2 — Self-critique'));
+ assert(find(ids['collab-panel'],'solo draft'));
+ assert(find(ids['collab-panel'],'solo critique'));
+ assert(find(ids['collab-panel'],'Final synthesis · ChatGPT plan · gpt-test'));
+ assert(find(ids['collab-panel'],'final alone'));
+ assert(ids['task-status'].textContent.includes('Final synthesis by ChatGPT plan · gpt-test'));
+ const proposeSynthesis=find(ids['collab-panel'],'Propose memory from synthesis');
+ assert(proposeSynthesis);
+ await proposeSynthesis.onclick();
+ await flush();
+ assert(calls.some(x=>x.url.includes('/collab/')&&x.url.endsWith('/propose')&&x.method==='POST'));
+ providerState={...providerState,active:{provider:'all',model:null},available:['chatgpt','xai','mcp'],ready:true,disconnected:false,byok:{...providerState.byok,xai:{configured:true}}};
+ ctx.applyProviderStatus(providerState);
+ ids['task-objective'].value='Ask the group';
+ await ids['collab-run'].onclick();
+ await flush();
+ const groupPost=calls.filter(x=>x.url.endsWith('/collab')&&x.method==='POST').at(-1);
+ assert.equal(groupPost.data.target,'all');
+ assert.equal(groupPost.data.model,null);
+ assert(find(ids['collab-panel'],'Round 2 — Critiques'));
+ assert(find(ids['collab-panel'],'gpt draft'));
+ assert(find(ids['collab-panel'],'Daily API spend cap reached.'));
+ assert(find(ids['collab-panel'],'Claude queued separately. It does not join the live rounds.'));
+ assert(ids['task-status'].textContent.includes('Claude was queued separately.'));
+ console.log('Mock DOM: new chat, history selection, MCP task queue, result review, memory approval, settings navigation, ChatGPT sign-in, live reply, single-LLM selection, All-LLMs fan-out, collaboration, and honest usage display passed.');
  const signedOut=boot(async url=>{
   if(url==='/auth/me')return {ok:false,status:401,json:async()=>({detail:'Sign in required.'})};
   throw Error('unexpected signed-out route '+url);
