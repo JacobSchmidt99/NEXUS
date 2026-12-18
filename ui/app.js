@@ -20,15 +20,34 @@ function show(id){for(const p of ['hub','setup','workspace'])$(p).hidden=p!==id;
 let providers=null,authMessage='';
 function money4(v){const n=Number(v);return '$'+(Number.isFinite(n)?n.toFixed(4):'0.0000')}
 function money2(v){const n=Number(v);return '$'+(Number.isFinite(n)?n.toFixed(2):'0.00')}
-function liveProvider(){const name=providers&&providers.active&&providers.active.provider;return name==='chatgpt'||name==='xai'||name==='openai'?name:null}
-function providerReady(){return !!(providers&&providers.ready&&liveProvider())}
+function selectedTarget(){return providers&&providers.active&&providers.active.provider||'mcp'}
+function liveProvider(){const name=selectedTarget();return name==='chatgpt'||name==='xai'||name==='openai'?name:null}
+function readyTargets(){
+  if(providers&&Array.isArray(providers.available))return providers.available;
+  const found=[],chat=providers&&providers.chatgpt||{},byok=providers&&providers.byok||{},models=providers&&providers.models||{};
+  if(chat.connected&&chat.plan_usage_enabled&&(models.chatgpt||[]).length)found.push('chatgpt');
+  if(byok.xai&&byok.xai.configured&&(models.xai||[]).length)found.push('xai');
+  if(byok.openai&&byok.openai.configured&&(models.openai||[]).length)found.push('openai');
+  found.push('mcp');
+  return found;
+}
+function liveTargets(){const names=selectedTarget()==='all'?readyTargets():(liveProvider()?[liveProvider()]:[]);return names.filter(name=>name!=='mcp')}
+function providerReady(){if(!providers||!providers.ready)return false;if(selectedTarget()==='all')return liveTargets().length>0;return !!liveProvider()}
+function providerLabel(name){if(name==='chatgpt')return 'ChatGPT plan';if(name==='xai')return 'xAI';if(name==='openai')return 'OpenAI';if(name==='mcp')return 'Claude';return 'Model'}
+function shortLabel(name){if(name==='chatgpt')return 'ChatGPT';if(name==='xai')return 'Grok';if(name==='openai')return 'OpenAI';if(name==='mcp')return 'Claude';return 'Model'}
 function modeLabel(){const model=providers.active.model||'model';if(providers.active.provider==='chatgpt')return 'ChatGPT plan · '+model;if(providers.active.provider==='xai')return 'xAI API · '+model;return 'OpenAI API · '+model}
+function syncTargetOptions(){
+  const select=$('llm-target');if(!select.options||!select.options.length)return;
+  const ready=new Set(readyTargets()),current=selectedTarget();
+  for(const option of select.options)option.disabled=option.value!=='all'&&option.value!==current&&!ready.has(option.value);
+}
 function fillModels(select, models, selected){select.replaceChildren();for(const model of models||[]){const option=document.createElement('option');option.value=model.slug;option.textContent=model.display_name||model.slug;select.append(option)}if(selected)select.value=selected;select.hidden=!liveProvider()||!(models&&models.length)}
 function paintConnection(){
   if(!providers)return;
   const chat=providers.chatgpt||{},usage=providers.usage||{};
   $('chatgpt-status').textContent=chat.connected?(chat.email?'Signed in as '+chat.email+'.':'Signed in.'):chat.registered?'Not connected. This installation can sign in again.':'Not connected.';
-  $('chatgpt-plan-badge').hidden=!(chat.connected&&chat.plan_usage_enabled&&providers.active.provider==='chatgpt');
+  const usingPlan=!!(chat.connected&&chat.plan_usage_enabled&&(providers.active.provider==='chatgpt'||(providers.active.provider==='all'&&readyTargets().includes('chatgpt'))));
+  $('chatgpt-plan-badge').hidden=!usingPlan;
   $('chatgpt-disconnect').hidden=!chat.connected;$('chatgpt-enable').hidden=!(chat.connected&&!chat.plan_usage_enabled);$('chatgpt-connect').hidden=!!chat.connected;
   const planMessage=chat.connected&&!chat.plan_usage_enabled?'ChatGPT plan usage is not enabled, so NEXUS will not call a model with this account. Enable plan usage, or choose an API key.':'';
   const modelError=providers.models_error&&liveProvider()?providers.models_error[liveProvider()]||'':'';
@@ -39,21 +58,33 @@ function paintConnection(){
   $('openai-key-status').textContent=providers.byok.openai.configured?'Configured':'Not configured';
   $('byok-usage').textContent='API spend today '+money4(usage.daily_usd)+' of '+money2(usage.daily_cap_usd)+' · this month '+money4(usage.monthly_usd)+' · '+(usage.daily_input_tokens||0)+' in / '+(usage.daily_output_tokens||0)+' out today';
   if(document.activeElement!==$('active-provider'))$('active-provider').value=providers.active.provider||'mcp';
+  if(document.activeElement!==$('llm-target'))$('llm-target').value=selectedTarget();
+  syncTargetOptions();
   const models=providers.models&&liveProvider()?providers.models[liveProvider()]:[];
   fillModels($('model-picker'),models,providers.active.model);fillModels($('composer-model'),models,providers.active.model);
-  $('composer-mode').textContent=providerReady()?modeLabel():'Claude · MCP queue';
-  $('composer-hint').textContent=providerReady()?'Sends to the selected model. Approved memory is included only when checked. A reply is not saved as memory until you approve it.':'Claude picks up queued requests in its own app. No automatic AI calls.';
+  const target=selectedTarget(),live=liveTargets();
+  if(target==='all'){
+    $('composer-mode').textContent='All LLMs · '+(live.length?live.map(shortLabel).concat(['Claude']).join(', '):'Claude');
+    $('composer-hint').textContent=live.length?'Sends to every connected model and queues Claude. Approved memory is included only for live models. API-key calls stop at the daily cap.':'Only Claude is connected. The message is queued for MCP. No automatic AI calls.';
+  }else if(providerReady()){
+    $('composer-mode').textContent=modeLabel();
+    $('composer-hint').textContent='Sends to the selected model. Approved memory is included only when checked. A reply is not saved as memory until you approve it.';
+  }else{
+    $('composer-mode').textContent='Claude · MCP queue';
+    $('composer-hint').textContent='Claude picks up queued requests in its own app. No automatic AI calls.';
+  }
 }
 function applyProviderStatus(data){providers=data;renderProviders()}
 function renderProviders(){
   $('hub-agents').replaceChildren();$('connections').replaceChildren();$('usage').replaceChildren();
   const seen=taskRows.some(t=>['claimed','submitted','accepted'].includes(t.status));
   const chat=providers&&providers.chatgpt||{},byok=providers&&providers.byok||{xai:{},openai:{}},active=providers&&providers.active||{provider:'mcp'};
+  const inAll=active.provider==='all',ready=new Set(readyTargets());
   const rows=[
-    ['ChatGPT',chat.connected?(chat.plan_usage_enabled&&active.provider==='chatgpt'?'Using ChatGPT plan':chat.plan_usage_enabled?'ChatGPT plan available':'Signed in · plan usage off'):'Not connected','chatgpt','◎'],
-    ['Grok',byok.xai&&byok.xai.configured?(active.provider==='xai'?'API key active':'API key saved'):'Not configured','grok','𝕏'],
-    ['OpenAI',byok.openai&&byok.openai.configured?(active.provider==='openai'?'API key active':'API key saved'):'Not configured','openai','○'],
-    ['Claude',seen?'MCP activity recorded':'MCP status unverified','claude','✳']
+    ['ChatGPT',chat.connected?(inAll&&ready.has('chatgpt')?'Included in All LLMs':chat.plan_usage_enabled&&active.provider==='chatgpt'?'Using ChatGPT plan':chat.plan_usage_enabled?'ChatGPT plan available':'Signed in · plan usage off'):'Not connected','chatgpt','◎'],
+    ['Grok',byok.xai&&byok.xai.configured?(inAll&&ready.has('xai')?'Included in All LLMs':active.provider==='xai'?'API key active':'API key saved'):'Not configured','grok','𝕏'],
+    ['OpenAI',byok.openai&&byok.openai.configured?(inAll&&ready.has('openai')?'Included in All LLMs':active.provider==='openai'?'API key active':'API key saved'):'Not configured','openai','○'],
+    ['Claude',inAll&&ready.has('mcp')?'Queued with All LLMs':seen?'MCP activity recorded':'MCP status unverified','claude','✳']
   ];
   for(const [name,mode,kind,icon] of rows){
     for(const id of ['hub-agents','connections']){
@@ -62,7 +93,7 @@ function renderProviders(){
     }
   }
   const usage=providers&&providers.usage||{daily_usd:'0',monthly_usd:'0',daily_cap_usd:'1.00'};
-  const plan=!!(chat.plan_usage_enabled&&active.provider==='chatgpt');
+  const plan=!!(chat.plan_usage_enabled&&(active.provider==='chatgpt'||(inAll&&ready.has('chatgpt'))));
   for(const [label,value] of [['ChatGPT plan',plan?'Using plan · $0 extra':'Not in use'],['API today',money4(usage.daily_usd)+' of '+money2(usage.daily_cap_usd)],['API month',money4(usage.monthly_usd)]]){
     const row=el('div','','usage-row');row.append(el('span',label),el('small',value));$('usage').append(row);
   }
@@ -89,29 +120,54 @@ function readAuthResult(){
   try{history.replaceState(null,'',location.pathname)}catch(e){}
 }
 function usageLabel(turn){const usage=turn.usage||{};const cost=usage.billing==='chatgpt_plan'?'$0 extra':usage.estimated_usd!=null?'$'+Number(usage.estimated_usd).toFixed(4)+' estimated':'';return (usage.input_tokens||0)+' in / '+(usage.output_tokens||0)+' out'+(cost?' · '+cost:'')}
-function renderChat(rows){
-  const root=$('chat-log');root.replaceChildren();
+function groupTurns(rows){
+  const groups=[];
   for(const turn of rows){
-    const card=el('article','','task-card'),who=turn.provider==='chatgpt'?'ChatGPT plan':turn.provider==='xai'?'xAI':'OpenAI';
-    card.append(el('div',turn.prompt,'task-user'));
-    const meta=el('div','','task-meta');meta.append(el('span',who+' · '+turn.model),el('span',usageLabel(turn),'task-state'));
-    const answer=el('div','','entry');answer.append(el('strong',who),el('div',turn.response||'The model completed with no text.'));
-    card.append(meta,answer);
-    if(turn.response){const propose=el('button','Propose memory note','quiet');propose.type='button';propose.onclick=()=>proposeTurn(turn.id);card.append(propose)}
+    const key=turn.usage&&turn.usage.fanout||null,last=groups[groups.length-1];
+    if(key&&last&&last.key===key)last.turns.push(turn);
+    else groups.push({key:key||('turn:'+turn.id),prompt:turn.prompt,turns:[turn]});
+  }
+  return groups;
+}
+function linkedTaskIds(){const ids=new Set();for(const turn of chatRows){const id=turn.usage&&turn.usage.task_id;if(id)ids.add(String(id))}return ids}
+function renderChat(rows){
+  chatRows=rows||[];
+  const root=$('chat-log');root.replaceChildren();
+  for(const group of groupTurns(rows)){
+    const card=el('article','','task-card'+(group.turns.length>1?' fanout':''));
+    card.append(el('div',group.prompt,'task-user'));
+    for(const turn of group.turns){
+      const who=providerLabel(turn.provider);
+      const meta=el('div','','task-meta');meta.append(el('span',who+' · '+turn.model),el('span',usageLabel(turn),'task-state'));
+      const answer=el('div','','entry');answer.append(el('strong',who),el('div',turn.response||'The model completed with no text.'));
+      card.append(meta,answer);
+      if(turn.response){const propose=el('button','Propose memory note','quiet');propose.type='button';propose.onclick=()=>proposeTurn(turn.id);card.append(propose)}
+    }
     root.append(card);
   }
   updateReview();
+  if(taskRows.length)paintTaskList();
 }
-async function loadChat(){const id=current;if(!id){$('chat-log').replaceChildren();return}const rows=await api('/projects/'+id+'/chat');if(id!==current)return;renderChat(rows)}
+async function loadChat(){const id=current;if(!id){chatRows=[];$('chat-log').replaceChildren();return}const rows=await api('/projects/'+id+'/chat');if(id!==current)return;renderChat(rows)}
 async function proposeTurn(turnId){const id=current;try{await api('/projects/'+id+'/chat/'+turnId+'/propose',{});if(id===current){$('task-status').textContent='Memory suggestion added. Approve it before it becomes saved memory.';await loadProposals(true)}}catch(e){if(id===current)$('task-status').textContent=e.message}}
+function deliveryStatus(result){
+  if(!result||!Array.isArray(result.turns))return 'Reply saved locally.';
+  const replied=result.turns.map(turn=>providerLabel(turn.provider));
+  const queued=result.task?' Claude queued.':'';
+  const problems=(result.errors||[]).filter(item=>item&&item.detail).map(item=>providerLabel(item.provider)+': '+item.detail);
+  const head=replied.length?replied.join(', ')+' replied.':'No live model replied.';
+  return (head+queued+(problems.length?' '+problems.join(' '):'')).trim();
+}
 async function sendLive(){
   const id=current,prompt=$('task-objective').value.trim();if(!prompt)return;
-  taskBusy=true;$('task-create').disabled=true;$('task-status').textContent='Contacting the selected model…';
+  const target=selectedTarget();
+  taskBusy=true;$('task-create').disabled=true;$('task-status').textContent=target==='all'?'Contacting connected models…':'Contacting the selected model…';
   try{
-    await api('/projects/'+id+'/chat',{prompt,include_notes:!!$('include-memory').checked,model:providers.active.model||null});
+    const result=await api('/projects/'+id+'/chat',{prompt,include_notes:!!$('include-memory').checked,model:target==='all'?null:(providers.active.model||null),target});
     if(id!==current)return;
-    $('task-objective').value='';$('task-status').textContent='Reply saved locally.';
+    $('task-objective').value='';$('task-status').textContent=deliveryStatus(result);
     try{await loadChat()}catch(e){$('task-status').textContent=e.message}
+    if(result&&result.task){taskFilter=result.task.id;try{await loadTasks(true)}catch(e){$('task-status').textContent=e.message}}
     try{await loadProviders()}catch(e){}
     $('stream').scrollTop=$('stream').scrollHeight;
   }catch(e){if(id===current)$('task-status').textContent=e.message}
@@ -124,7 +180,13 @@ $('xai-key-form').onsubmit=async e=>{e.preventDefault();try{await saveKey('xai',
 $('openai-key-form').onsubmit=async e=>{e.preventDefault();try{await saveKey('openai',$('openai-key').value);$('openai-key').value=''}catch(err){notice(err.message)}};
 $('xai-key-clear').onclick=()=>saveKey('xai','').then(()=>{$('xai-key').value=''}).catch(e=>notice(e.message));
 $('openai-key-clear').onclick=()=>saveKey('openai','').then(()=>{$('openai-key').value=''}).catch(e=>notice(e.message));
-$('active-provider').onchange=async()=>{try{await saveActive($('active-provider').value,null)}catch(e){notice(e.message);$('active-provider').value=(providers&&providers.active.provider)||'mcp'}};
+async function onTargetChange(select){
+  const next=select.value,previous=selectedTarget();
+  if(next===previous)return;
+  try{await saveActive(next,null)}
+  catch(e){notice(e.message);select.value=previous}
+}
+$('active-provider').onchange=$('llm-target').onchange=function(){return onTargetChange(this)};
 $('model-picker').onchange=$('composer-model').onchange=async function(){if(!liveProvider())return;const previous=providers.active.model||'';try{await saveActive(liveProvider(),this.value)}catch(e){notice(e.message);this.value=previous}};
 for(const name of names){const a=el('div','','agent'),l=el('label',''),c=document.createElement('input');c.type='checkbox';c.checked=true;c.value=name;l.append(c,el('b',name));a.append(l,el('small','Simulation only'));$('agents').append(a)}
 async function newChat(){
@@ -192,7 +254,7 @@ $('handoff-form').onsubmit=async e=>{
   finally{handoffBusy=false;$('handoff-create').disabled=false}
 };
 // One prompt, one conversation stream. Only local GETs are polled.
-let taskBusy=false, refreshing=false, taskSignature='', proposalSignature='', pendingTasks=0, pendingProposals=0, taskCount=0;
+let taskBusy=false, refreshing=false, taskSignature='', proposalSignature='', pendingTasks=0, pendingProposals=0, taskCount=0, chatRows=[];
 function applyTaskFilter(){
   for(const card of $('tasks').children)card.hidden=taskFilter!=='all'&&card.dataset.taskId!==taskFilter;
   for(const button of $('recent-chats').children)button.classList.toggle('selected',button.dataset.taskId===taskFilter&&!$('workspace').hidden);
@@ -234,17 +296,15 @@ async function loadProposals(force=false){
   updateReview();
 }
 $('refresh-proposals').onclick=()=>loadProposals(true).catch(e=>$('proposal-status').textContent=e.message);
-async function loadTasks(force=false){
-  const id=current;if(!id){$('tasks').replaceChildren();return}
-  const rows=await api('/projects/'+id+'/tasks');if(id!==current)return;
-  const sig=id+JSON.stringify(rows);if(!force&&sig===taskSignature)return;
-  taskSignature=sig;taskRows=rows;taskCount=rows.length;pendingTasks=rows.filter(t=>t.status==='submitted').length;
+function paintTaskList(){
+  const id=current,rows=taskRows,echoed=linkedTaskIds();
   const root=$('tasks');root.replaceChildren();
   for(const task of [...rows].sort((a,b)=>new Date(a.created_at)-new Date(b.created_at))){
     const card=el('article','','task-card'+(task.status==='submitted'?' needs-review':''));
-    card.dataset.taskId=task.id;const user=el('div',task.objective,'task-user');
+    card.dataset.taskId=task.id;
     const taskMeta=el('div','','task-meta');taskMeta.append(el('span','Claude · '+new Date(task.created_at).toLocaleString()),el('span',task.status==='submitted'?'Awaiting review':task.status==='accepted'?'Completed':task.status==='claimed'?'In progress':'Queued','task-state'));
-    card.append(user,taskMeta);
+    if(!echoed.has(String(task.id)))card.append(el('div',task.objective,'task-user'));
+    card.append(taskMeta);
     if(task.status==='queued'){
       const message=el('p','Claude can retrieve this assignment in its own desktop app.');
       const copy=el('button','Copy pickup instruction','quiet');copy.type='button';copy.onclick=async()=>{try{await navigator.clipboard.writeText('Use the NEXUS list_assigned_tasks tool, claim the queued task, retrieve relevant project memory, complete it and submit the result.');copy.textContent='Copied'}catch{copy.textContent='Copy unavailable; ask Claude to check NEXUS tasks.'}};
@@ -269,8 +329,16 @@ async function loadTasks(force=false){
   }
   renderRecent();renderProviders();updateReview();
 }
+async function loadTasks(force=false){
+  const id=current;if(!id){$('tasks').replaceChildren();return}
+  const rows=await api('/projects/'+id+'/tasks');if(id!==current)return;
+  const sig=id+JSON.stringify(rows);if(!force&&sig===taskSignature)return;
+  taskSignature=sig;taskRows=rows;taskCount=rows.length;pendingTasks=rows.filter(t=>t.status==='submitted').length;
+  paintTaskList();
+}
 $('task-form').onsubmit=async e=>{
   e.preventDefault();if(!current||taskBusy)return;const id=current,objective=$('task-objective').value.trim();if(!objective)return;
+  if($('llm-target').value!==selectedTarget()){try{await saveActive($('llm-target').value,null)}catch(err){$('task-status').textContent=err.message;$('llm-target').value=selectedTarget();return}}
   if(providerReady()){await sendLive();return}
   if(liveProvider()){$('task-status').textContent=$('chatgpt-error').textContent||'The selected provider is not ready. Nothing was sent.';return}
   const title=objective.replace(/\s+/g,' ').slice(0,116);

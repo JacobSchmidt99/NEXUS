@@ -6,7 +6,7 @@ from decimal import Decimal
 from providers import (
     MANAGE_USAGE_URL, ProviderError, assemble_prompt, assign_active, choose_model, complete_model,
     connection_view, guarded_estimate, parse_models, parse_sse, priced_models, proposal_draft,
-    resolve_active, settle_usage,
+    remembered_model, resolve_active, route_targets, run_fanout, settle_usage,
 )
 from spend import CapExceeded, gate_paid_call, static_xai_models, summarize
 
@@ -34,6 +34,7 @@ class ProviderTests(unittest.TestCase):
 
     def test_routing_and_prices_gate_the_call(self):
         self.assertEqual(resolve_active({"active_provider": "xai"}), "xai")
+        self.assertEqual(resolve_active({"active_provider": "all"}), "all")
         self.assertEqual(resolve_active({"active_provider": "other"}), "mcp")
         self.assertEqual(resolve_active({}), "mcp")
         data = {"active_provider": "mcp", "active_model": None, "byok": {"xai": "SECRET-API-KEY"}}
@@ -47,7 +48,15 @@ class ProviderTests(unittest.TestCase):
         assign_active(data, "chatgpt", None, [{"slug": "gpt-test", "display_name": "GPT"}], connected=True, plan=True, xai_key="SECRET-API-KEY", openai_key="")
         self.assertEqual(data["active_provider"], "chatgpt")
         self.assertEqual(data["active_model"], "gpt-test")
+        self.assertEqual(data["provider_models"]["xai"], "grok-4.7")
         self.assertEqual(data["byok"]["xai"], "SECRET-API-KEY")
+        assign_active(data, "all", None, [], connected=True, plan=True, xai_key="SECRET-API-KEY", openai_key="")
+        self.assertEqual(data["active_provider"], "all")
+        self.assertIsNone(data["active_model"])
+        self.assertEqual(data["provider_models"]["chatgpt"], "gpt-test")
+        assign_active(data, "xai", None, static_xai_models(), connected=False, plan=False, xai_key="SECRET-API-KEY", openai_key="")
+        self.assertEqual(data["active_provider"], "xai")
+        self.assertEqual(data["active_model"], "grok-4.7")
         with self.assertRaises(ProviderError):
             choose_model("gpt-other", static_xai_models())
         estimate = guarded_estimate("grok-4.7", "context", "question", 1024)
@@ -79,6 +88,8 @@ class ProviderTests(unittest.TestCase):
         self.assertTrue(seen["stream"])
         self.assertTrue(seen["payload"]["stream"])
         self.assertFalse(seen["payload"]["store"])
+        self.assertNotIn("max_output_tokens", seen["payload"])
+        self.assertEqual(set(seen["payload"]), {"model", "instructions", "input", "store", "stream"})
         self.assertEqual(seen["url"], "https://api.openai.com/v1/responses")
         self.assertEqual(seen["headers"]["Authorization"], "Bearer SECRET-ACCESS")
         self.assertNotIn("SECRET-ACCESS", json.dumps(seen["payload"]))
@@ -161,6 +172,7 @@ class ProviderTests(unittest.TestCase):
         self.assertFalse(view["byok"]["openai"]["configured"])
         self.assertTrue(view["ready"])
         self.assertFalse(view["disconnected"])
+        self.assertEqual(view["available"], ["chatgpt", "xai", "mcp"])
         empty = connection_view(
             {"active_provider": "mcp", "byok": {}}, totals=totals, cap=Decimal("1.00"),
             models={"chatgpt": [], "xai": static_xai_models(), "openai": []},
@@ -168,7 +180,60 @@ class ProviderTests(unittest.TestCase):
         )
         self.assertTrue(empty["disconnected"])
         self.assertTrue(empty["ready"])
+        self.assertEqual(empty["available"], ["mcp"])
         self.assertIsNone(empty["chatgpt"]["email"])
+
+    def test_single_provider_and_all_fanout(self):
+        catalog = {
+            "chatgpt": [{"slug": "gpt-test", "display_name": "GPT"}],
+            "xai": static_xai_models(),
+            "openai": [{"slug": "gpt-5.4", "display_name": "GPT"}],
+        }
+        flags = dict(connected=True, plan=True, xai_key=True, openai_key=True, models=catalog)
+        self.assertEqual(route_targets("chatgpt", **flags), ["chatgpt"])
+        self.assertEqual(route_targets("xai", **flags), ["xai"])
+        self.assertEqual(route_targets("openai", **flags), ["openai"])
+        self.assertEqual(route_targets("mcp", **flags), ["mcp"])
+        self.assertEqual(route_targets("all", **flags), ["chatgpt", "xai", "openai", "mcp"])
+        plan_off = dict(flags, plan=False, openai_key=False)
+        self.assertEqual(route_targets("all", **plan_off), ["xai", "mcp"])
+        self.assertNotIn("chatgpt", route_targets("all", **plan_off))
+        with self.assertRaises(ProviderError) as blocked:
+            route_targets("chatgpt", **plan_off)
+        self.assertEqual(blocked.exception.code, "plan")
+        self.assertIn("Nothing was sent", str(blocked.exception))
+        with self.assertRaises(ProviderError) as missing:
+            route_targets("openai", **plan_off)
+        self.assertEqual(missing.exception.code, "disconnected")
+        state = {
+            "active_provider": "all",
+            "active_model": None,
+            "provider_models": {"xai": "grok-4.3", "chatgpt": "retired"},
+        }
+        self.assertEqual(remembered_model(state, "xai", static_xai_models()), "grok-4.3")
+        self.assertEqual(remembered_model(state, "chatgpt", catalog["chatgpt"], "gpt-test"), "gpt-test")
+        self.assertEqual(remembered_model({"active_provider": "chatgpt", "active_model": "gpt-test"}, "chatgpt", catalog["chatgpt"]), "gpt-test")
+        order = []
+
+        def queue():
+            order.append("mcp")
+            return "queued"
+
+        def fail():
+            order.append("xai")
+            raise ProviderError("The provider rate-limited this request. Nothing else was called.", 429, "rate_limit")
+
+        def ok():
+            order.append("chatgpt")
+            return "hello"
+
+        done, errors = run_fanout([("xai", fail), ("chatgpt", ok), ("mcp", queue)])
+        self.assertEqual(order, ["mcp", "xai", "chatgpt"])
+        self.assertEqual([item["provider"] for item in done], ["mcp", "chatgpt"])
+        self.assertEqual([item["value"] for item in done], ["queued", "hello"])
+        self.assertEqual(errors[0]["provider"], "xai")
+        self.assertEqual(errors[0]["error"].code, "rate_limit")
+        self.assertIn("Nothing else was called", str(errors[0]["error"]))
 
 
 def token_cost(usage):

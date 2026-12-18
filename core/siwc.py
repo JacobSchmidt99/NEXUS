@@ -257,6 +257,7 @@ def fresh_state():
         "byok": {},
         "active_provider": "mcp",
         "active_model": None,
+        "provider_models": {},
     }
 
 
@@ -277,8 +278,11 @@ def load_state(raw):
     data.setdefault("byok", {})
     data.setdefault("active_provider", "mcp")
     data.setdefault("active_model", None)
+    data.setdefault("provider_models", {})
     if not isinstance(data["byok"], dict):
         data["byok"] = {}
+    if not isinstance(data["provider_models"], dict):
+        data["provider_models"] = {}
     return data
 
 
