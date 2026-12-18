@@ -745,6 +745,7 @@ const FIELD=Array.from({length:168},(_,i)=>{const major=i%23===0;return {x:((i*1
 const STRANDS=Array.from({length:26},(_,i)=>({a:i*2.399,phase:i*.62,alpha:.16+(i%5)*.045,tilt:.52+(i%6)*.045}));
 const BODIES=[{kind:'planet',x:.12,y:.40,s:.56,ph:.4,spin:.9,dense:true},{kind:'planet',x:.185,y:.68,s:.27,ph:1.5,spin:-1.15,dense:false},{kind:'planet',x:.67,y:.24,s:.3,ph:2.15,spin:.7,dense:true},{kind:'ringed',x:.87,y:.5,s:.66,ph:.75,spin:.55,dense:true},{kind:'dot',x:.93,y:.15,s:.08,ph:1.2,spin:0,dense:false}];
 const spriteCache=new Map();
+let showers=[],nextShower=1.8;
 function cssVar(name,fallback){try{if(typeof getComputedStyle!=='function')return fallback;const value=getComputedStyle(document.documentElement).getPropertyValue(name).trim();return value||fallback}catch(e){return fallback}}
 function breath(phase,amount){return paused?1:1+amount*Math.sin(t*1.8+phase)}
 function motionAngle(speed){return paused?0:t*speed}
@@ -824,6 +825,34 @@ function drawNexusStar(cx,cy,r){
   ctx.fillStyle=core;ctx.beginPath();ctx.arc(0,0,r*.42,0,Math.PI*2);ctx.fill();
   ctx.restore();
 }
+function drawShooters(){
+  if(paused){showers.length=0;return}
+  if(t>=nextShower&&showers.length<2){
+    const left=Math.random()<0.55,y=h*(0.05+Math.random()*0.46),x=left?w*Math.random()*0.42:w*(0.58+Math.random()*0.36);
+    const ang=left?0.18+Math.random()*0.62:Math.PI-(0.18+Math.random()*0.62);
+    const speed=Math.min(w,h)*(0.42+Math.random()*0.22);
+    showers.push({x,y,vx:Math.cos(ang)*speed,vy:Math.abs(Math.sin(ang))*speed,born:t,life:0.85+Math.random()*0.4,tail:0.18+Math.random()*0.1});
+    nextShower=t+(Math.random()<0.25?0.95:4.8+Math.random()*6.5);
+  }
+  ctx.lineCap='round';
+  for(let i=showers.length-1;i>=0;i--){
+    const s=showers[i],age=t-s.born;
+    if(age>s.life){showers.splice(i,1);continue}
+    const u=age/s.life,fade=Math.sin(Math.min(1,u)*Math.PI);
+    const x=s.x+s.vx*age,y=s.y+s.vy*age,mag=Math.hypot(s.vx,s.vy)||1,len=Math.min(w,h)*s.tail;
+    const tx=x-s.vx/mag*len,ty=y-s.vy/mag*len;
+    const grad=ctx.createLinearGradient(tx,ty,x,y);
+    grad.addColorStop(0,'rgba(255,255,255,0)');
+    grad.addColorStop(.72,`rgba(255,255,255,${0.28*fade})`);
+    grad.addColorStop(1,`rgba(255,255,255,${0.92*fade})`);
+    ctx.strokeStyle=grad;ctx.lineWidth=1.35;ctx.beginPath();ctx.moveTo(tx,ty);ctx.lineTo(x,y);ctx.stroke();
+    const head=ctx.createRadialGradient(x,y,0,x,y,8);
+    head.addColorStop(0,`rgba(255,255,255,${fade})`);
+    head.addColorStop(.4,`rgba(190,255,220,${0.4*fade})`);
+    head.addColorStop(1,'rgba(255,255,255,0)');
+    ctx.fillStyle=head;ctx.beginPath();ctx.arc(x,y,8,0,Math.PI*2);ctx.fill();
+  }
+}
 function drawCore(){
   if(!ctx||!w||!h||typeof ctx.clearRect!=='function')return;
   ctx.globalAlpha=1;ctx.globalCompositeOperation='source-over';
@@ -848,6 +877,7 @@ function drawCore(){
     }
   }
   drawNexusStar(cx,cy,starR);
+  drawShooters();
   const tile=grainCanvas();
   if(tile&&ctx.createPattern){ctx.save();ctx.globalAlpha=.14;const pattern=ctx.createPattern(tile,'repeat');if(pattern){ctx.fillStyle=pattern;ctx.fillRect(0,0,w,h)}ctx.restore()}
   ctx.globalAlpha=1;ctx.globalCompositeOperation='source-over';
@@ -862,6 +892,8 @@ function syncMotion(){
   button.setAttribute('aria-label',paused?'Turn animations on':'Turn animations off');
   const root=document.documentElement;
   if(root&&root.classList)root.classList.toggle('motion-off',paused);
+  if(paused)showers.length=0;
+  else if(nextShower<t)nextShower=t+1.6;
   if(!paused&&!document.hidden&&!$('hub').hidden)frame=requestAnimationFrame(tick);
   else if(w&&h)drawCore();
 }
