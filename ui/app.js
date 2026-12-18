@@ -17,7 +17,7 @@ function show(id){for(const p of ['hub','setup','workspace'])$(p).hidden=p!==id;
   if(id==='hub')resizeCore();else syncMotion();
   if(id==='workspace'&&current)refreshActivity(true).catch(e=>notice(e.message));
   if(id==='setup'&&csrfToken)loadSecurity().catch(e=>notice(e.message));}
-let providers=null,authMessage='';
+let providers=null,authMessage='',collabBusy=false,activeCollabId=null;
 function money4(v){const n=Number(v);return '$'+(Number.isFinite(n)?n.toFixed(4):'0.0000')}
 function money2(v){const n=Number(v);return '$'+(Number.isFinite(n)?n.toFixed(2):'0.00')}
 function selectedTarget(){return providers&&providers.active&&providers.active.provider||'mcp'}
@@ -73,6 +73,7 @@ function paintConnection(){
     $('composer-mode').textContent='Claude · MCP queue';
     $('composer-hint').textContent='Claude picks up queued requests in its own app. No automatic AI calls.';
   }
+  syncCollabButton();
 }
 function applyProviderStatus(data){providers=data;renderProviders()}
 function renderProviders(){
@@ -171,8 +172,141 @@ async function sendLive(){
     try{await loadProviders()}catch(e){}
     $('stream').scrollTop=$('stream').scrollHeight;
   }catch(e){if(id===current)$('task-status').textContent=e.message}
-  finally{taskBusy=false;$('task-create').disabled=false}
+  finally{taskBusy=false;$('task-create').disabled=false;syncCollabButton()}
 }
+function syncCollabButton(){
+  const button=$('collab-run');
+  if(!button)return;
+  const live=selectedTarget()==='all'?liveTargets():(liveProvider()?[liveProvider()]:[]);
+  button.disabled=!!collabBusy||!!taskBusy||!live.length;
+}
+function collabId(){
+  try{if(typeof crypto!=='undefined'&&crypto.randomUUID)return crypto.randomUUID()}catch(e){}
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,function(c){const n=Math.random()*16|0;return (c==='x'?n:(n&3|8)).toString(16)});
+}
+function collabKind(role,selfCritique){
+  if(role==='synthesis')return 'Final synthesis';
+  if(role==='critique')return selfCritique?'Self-critique':'Critique';
+  return 'Draft';
+}
+function collabCardTitle(output,role,selfCritique){
+  if(output&&output.card_label)return output.card_label;
+  const who=providerLabel(output&&output.provider);
+  return collabKind(role,selfCritique)+' · '+who+(output&&output.model?' · '+output.model:'');
+}
+function collabStatusText(run){
+  if(!run)return 'Collaboration finished.';
+  if(run.status==='cancelled')return 'Collaboration cancelled.';
+  if(run.status==='failed')return run.error||'The collaboration did not produce a final synthesis.';
+  const who=run.synthesizer?providerLabel(run.synthesizer.provider)+(run.synthesizer.model?' · '+run.synthesizer.model:''):'a connected model';
+  return 'Final synthesis by '+who+'.'+(run.task_id?' Claude was queued separately.':'')+(run.task_error?' Claude was not queued: '+run.task_error:'');
+}
+function collabBlock(run,open){
+  const block=document.createElement('details');
+  block.className='collab-run';
+  block.open=!!open;
+  const snippet=(run.prompt||'').replace(/\s+/g,' ').slice(0,80);
+  const state=run.status==='completed'?'Completed':run.status==='cancelled'?'Cancelled':run.status==='failed'?'Failed':'Running';
+  block.append(el('summary','Collaboration · '+state+(snippet?' · '+snippet:'')));
+  block.append(el('div',run.prompt||'','task-user'));
+  for(const round of run.rounds||[]){
+    const section=document.createElement('details');
+    section.className='collab-round';
+    section.open=!!open;
+    section.append(el('summary',round.label||('Round '+round.round)));
+    const outputs=round.outputs||[];
+    if(!outputs.length)section.append(el('p','No output in this round.','muted'));
+    for(const output of outputs){
+      const card=el('div','','collab-card'+(output.status==='error'?' error':'')+(round.role==='synthesis'?' synthesis':''));
+      card.append(el('strong',collabCardTitle(output,round.role,!!run.self_critique)));
+      if(output.body)card.append(el('div',output.body));
+      if(output.error)card.append(el('p',output.error,'collab-error'));
+      section.append(card);
+    }
+    block.append(section);
+  }
+  if(run.task_id)block.append(el('p','Claude queued separately. It does not join the live rounds.','muted'));
+  if(run.task_error)block.append(el('p',run.task_error,'collab-error'));
+  if(run.synthesis&&run.status==='completed'){
+    const propose=el('button','Propose memory from synthesis','quiet');
+    propose.type='button';
+    propose.onclick=()=>proposeCollab(run.id);
+    block.append(propose);
+  }
+  if(run.status==='running'){
+    const cancel=el('button','Cancel collaboration','quiet');
+    cancel.type='button';
+    cancel.onclick=()=>cancelCollab(run.id);
+    block.append(cancel);
+  }
+  return block;
+}
+function renderCollab(runs){
+  const root=$('collab-panel');
+  root.replaceChildren();
+  if(!runs||!runs.length){root.hidden=true;updateReview();return}
+  root.hidden=false;
+  runs.forEach((run,index)=>root.append(collabBlock(run,index===0)));
+  updateReview();
+}
+async function loadCollab(){
+  const id=current;
+  if(!id){$('collab-panel').replaceChildren();$('collab-panel').hidden=true;return}
+  const runs=await api('/projects/'+id+'/collab');
+  if(id!==current)return;
+  renderCollab(runs);
+}
+async function proposeCollab(runId){
+  const id=current;
+  try{
+    await api('/projects/'+id+'/collab/'+runId+'/propose',{});
+    if(id===current){$('task-status').textContent='Memory suggestion added from the synthesis. Approve it before it becomes saved memory.';await loadProposals(true)}
+  }catch(e){if(id===current)$('task-status').textContent=e.message}
+}
+async function cancelCollab(runId){
+  const id=current;
+  try{
+    await api('/projects/'+id+'/collab/'+runId+'/cancel',{});
+    if(id!==current)return;
+    $('task-status').textContent='Collaboration cancelled.';
+    await loadCollab();
+  }catch(e){if(id===current&&!(collabBusy&&/not found/i.test(e.message||'')))$('task-status').textContent=e.message}
+}
+async function startCollab(){
+  const id=current,prompt=$('task-objective').value.trim();
+  if(!id||!prompt||collabBusy||taskBusy)return;
+  const target=selectedTarget();
+  const live=target==='all'?liveTargets():(liveProvider()?[liveProvider()]:[]);
+  if(!live.length){$('task-status').textContent='Collaboration needs a connected live model. Nothing was sent.';return}
+  const runId=collabId();
+  activeCollabId=runId;
+  collabBusy=true;
+  $('collab-run').disabled=true;
+  $('task-create').disabled=true;
+  $('collab-cancel').hidden=false;
+  $('task-status').textContent='Running Brainstorm, Critique, and Synthesize.';
+  const timer=setInterval(()=>{loadCollab().catch(()=>{})},1500);
+  try{
+    const run=await api('/projects/'+id+'/collab',{id:runId,prompt,include_notes:!!$('include-memory').checked,model:target==='all'?null:(providers.active.model||null),target});
+    if(id!==current)return;
+    $('task-objective').value='';
+    $('task-status').textContent=collabStatusText(run);
+    await loadCollab();
+    if(run&&run.task_id){try{await loadTasks(true)}catch(e){}}
+    try{await loadProviders()}catch(e){}
+    $('stream').scrollTop=$('stream').scrollHeight;
+  }catch(e){if(id===current)$('task-status').textContent=e.message}
+  finally{
+    clearInterval(timer);
+    collabBusy=false;
+    activeCollabId=null;
+    $('collab-cancel').hidden=true;
+    $('task-create').disabled=false;
+    syncCollabButton();
+  }
+}
+$('collab-run').onclick=startCollab;
+$('collab-cancel').onclick=()=>{if(activeCollabId)cancelCollab(activeCollabId)};
 $('chatgpt-connect').onclick=()=>startChatGPT('signin');
 $('chatgpt-enable').onclick=()=>startChatGPT('enable_plan');
 $('chatgpt-disconnect').onclick=async()=>{try{const data=await api('/auth/chatgpt/disconnect',{});authMessage=data.revocation_confirmed?'Disconnected.':'Disconnected on this machine. Remote revocation was not confirmed. You can also disconnect NEXUS in ChatGPT settings.';applyProviderStatus(data)}catch(e){$('chatgpt-error').textContent=e.message}};
@@ -205,8 +339,8 @@ function closeProjectForm(){$('project-form').hidden=true;$('toggle-project').se
 function switchView(view){for(const name of ['chat','memory','tools'])$(name+'-view').hidden=name!==view;for(const button of document.querySelectorAll('[data-view]'))button.classList.toggle('active',button.dataset.view===view);if(view==='chat')refreshActivity(true).catch(e=>notice(e.message));}
 for(const button of document.querySelectorAll('[data-view]'))button.onclick=()=>switchView(button.dataset.view);
 $('review-link').onclick=()=>{taskFilter='all';switchView('chat');applyTaskFilter();const pending=document.querySelector('.needs-review')||$('proposals-panel');pending.scrollIntoView({block:'center',behavior:'smooth'})};$('refresh-all').onclick=()=>refreshActivity(true).catch(e=>notice(e.message));
-async function loadProjects(){projects=await api('/projects');if(!projects.some(p=>p.id===current)){try{current=localStorage.getItem('nexus-context')}catch{}if(!projects.some(p=>p.id===current))current=projects[0]?.id??null;}renderProjects();await history();await loadHandoffs();await loadProposals();await loadTasks();await loadChat()}
-function renderProjects(){$('projects').replaceChildren();if(!projects.length)$('projects').append(el('small','No workspaces yet'));for(const p of projects){const b=el('button',p.name,'project'+(p.id===current?' selected':''));b.onclick=async()=>{current=p.id;taskRows=[];taskFilter='all';taskSignature='';proposalSignature='';try{localStorage.setItem('nexus-context',current)}catch{}renderProjects();renderRecent();$('result').replaceChildren();$('handoffs').replaceChildren();$('proposals').replaceChildren();$('tasks').replaceChildren();$('chat-log').replaceChildren();$('task-status').textContent='';$('task-objective').value='';$('proposal-status').textContent='';$('handoff-status').textContent='';$('handoff-objective').value='';$('handoff-notes').checked=false;message('');try{await history();await loadHandoffs();await loadProposals();await loadTasks();await loadChat()}catch(e){notice(e.message)}};$('projects').append(b)}$('title').textContent='Conversation';$('empty').hidden=!!current;$('project-content').hidden=!current;renderProviders()}
+async function loadProjects(){projects=await api('/projects');if(!projects.some(p=>p.id===current)){try{current=localStorage.getItem('nexus-context')}catch{}if(!projects.some(p=>p.id===current))current=projects[0]?.id??null;}renderProjects();await history();await loadHandoffs();await loadProposals();await loadTasks();await loadChat();await loadCollab()}
+function renderProjects(){$('projects').replaceChildren();if(!projects.length)$('projects').append(el('small','No workspaces yet'));for(const p of projects){const b=el('button',p.name,'project'+(p.id===current?' selected':''));b.onclick=async()=>{current=p.id;taskRows=[];taskFilter='all';taskSignature='';proposalSignature='';try{localStorage.setItem('nexus-context',current)}catch{}renderProjects();renderRecent();$('result').replaceChildren();$('handoffs').replaceChildren();$('proposals').replaceChildren();$('tasks').replaceChildren();$('chat-log').replaceChildren();$('collab-panel').replaceChildren();$('collab-panel').hidden=true;$('task-status').textContent='';$('task-objective').value='';$('proposal-status').textContent='';$('handoff-status').textContent='';$('handoff-objective').value='';$('handoff-notes').checked=false;message('');try{await history();await loadHandoffs();await loadProposals();await loadTasks();await loadChat();await loadCollab()}catch(e){notice(e.message)}};$('projects').append(b)}$('title').textContent='Conversation';$('empty').hidden=!!current;$('project-content').hidden=!current;renderProviders()}
 async function history(){$('notes').replaceChildren();$('history').replaceChildren();if(!current)return;const id=current,d=await api('/projects/'+id+'/history');if(id!==current)return;$('notes').replaceChildren();$('history').replaceChildren();for(const n of d.notes)entry($('notes'),new Date(n.created_at).toLocaleString(),n.body);for(const s of d.sessions){const details=document.createElement('details');details.className='entry';details.append(el('summary',s.objective));for(const a of s.result.responses)entry(details,a.agent,a.text);entry(details,'Consensus',s.result.consensus);$('history').append(details)}if(!d.notes.length)$('notes').append(el('small','No saved memories yet.'));if(!d.sessions.length)$('history').append(el('small','No sessions yet.'))}
 $('project-form').onsubmit=async e=>{e.preventDefault();if(!ready)return;try{notice('');const p=await api('/projects',{name:$('project-name').value});current=p.id;taskFilter='all';try{localStorage.setItem('nexus-context',current)}catch{}$('project-name').value='';$('task-objective').value='';closeProjectForm();$('result').replaceChildren();message('');await loadProjects()}catch(e){notice(e.message)}};
 $('note-form').onsubmit=async e=>{e.preventDefault();if(!current)return;try{notice('');await api('/projects/'+current+'/notes',{body:$('note').value});$('note').value='';await history()}catch(e){notice(e.message)}};
@@ -270,7 +404,7 @@ function updateReview(){
   $('review-count').textContent=pendingTasks+pendingProposals;
   $('review-link').hidden=!(pendingTasks+pendingProposals);
   $('proposals-panel').hidden=!pendingProposals;
-  $('chat-empty').hidden=taskCount>0||pendingProposals>0||$('chat-log').children.length>0;
+  $('chat-empty').hidden=taskCount>0||pendingProposals>0||$('chat-log').children.length>0||$('collab-panel').children.length>0;
 }
 async function loadProposals(force=false){
   const id=current;if(!id){$('proposals').replaceChildren();return}
@@ -337,7 +471,7 @@ async function loadTasks(force=false){
   paintTaskList();
 }
 $('task-form').onsubmit=async e=>{
-  e.preventDefault();if(!current||taskBusy)return;const id=current,objective=$('task-objective').value.trim();if(!objective)return;
+  e.preventDefault();if(!current||taskBusy||collabBusy)return;const id=current,objective=$('task-objective').value.trim();if(!objective)return;
   if($('llm-target').value!==selectedTarget()){try{await saveActive($('llm-target').value,null)}catch(err){$('task-status').textContent=err.message;$('llm-target').value=selectedTarget();return}}
   if(providerReady()){await sendLive();return}
   if(liveProvider()){$('task-status').textContent=$('chatgpt-error').textContent||'The selected provider is not ready. Nothing was sent.';return}
@@ -346,7 +480,7 @@ $('task-form').onsubmit=async e=>{
   try{const task=await api('/projects/'+id+'/tasks',{title,objective,assignee:'Claude'});
     if(id===current){taskFilter=task.id;$('task-objective').value='';$('task-status').textContent='Task queued. Open Claude Desktop to pick it up.';await loadTasks(true);$('stream').scrollTop=$('stream').scrollHeight}}
   catch(err){if(id===current)$('task-status').textContent=err.message}
-  finally{taskBusy=false;$('task-create').disabled=false}
+  finally{taskBusy=false;$('task-create').disabled=false;syncCollabButton()}
 };
 $('task-objective').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();$('task-form').requestSubmit()}});
 async function refreshActivity(force=false){
