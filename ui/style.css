@@ -10,6 +10,12 @@ body{font-size:15px}.shell{display:grid;grid-template-columns:220px minmax(0,1fr
 .plan-badge{display:inline-block;margin:8px 0;border:1px solid #3d6b52;color:#c9ead8;background:#13211a;border-radius:999px;padding:3px 8px;font-size:12px}
 .conn-error{color:#f0c6a1;min-height:1em}
 .conn-error:empty{display:none}
-.composer-meta{display:flex;justify-content:space-between;gap:12px;align-items:center}
-.composer-meta select{max-width:240px;padding:6px 8px}
+.composer-meta{display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap}
+.composer-meta select{max-width:min(240px,100%);flex:1 1 160px;padding:6px 8px}
+.composer-route{display:flex;align-items:center;gap:10px;min-width:0;flex:1}
+.llm-toggle{display:flex;align-items:center;gap:8px;color:#a9adbb;font-size:12px;min-width:0}
+.llm-toggle select{width:auto;max-width:168px;padding:6px 8px;border-radius:8px}
+.composer-route .agent-indicator{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.task-card.fanout .entry+.entry{margin-top:2px}
+@media(max-width:620px){.composer-route .agent-indicator{display:none}.llm-toggle select{max-width:124px}.composer-meta select{flex:1 1 100%;max-width:100%}#account-email{display:none}#sign-out{white-space:nowrap}}
 a.quiet{display:inline-block;text-decoration:none;padding:9px 15px;border-radius:8px;border:1px solid var(--line)}

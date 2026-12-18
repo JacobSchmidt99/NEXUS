@@ -34,9 +34,9 @@ from spend import (
     rates_for, start_of_month, static_xai_models, summarize,
 )
 from providers import (
-    ProviderError, assemble_prompt, assign_active, bounded_text, choose_model, complete_model,
+    ProviderError, assemble_prompt, assign_active, bounded_text, complete_model,
     connection_view, fetch_model_list, guarded_estimate, https_base, priced_models,
-    proposal_draft, resolve_active, settle_usage,
+    proposal_draft, remembered_model, resolve_active, route_targets, run_fanout, settle_usage,
 )
 from user_state import EncryptedUserStore
 
@@ -516,6 +516,19 @@ def list_tasks(project_id: str, request: Request):
             ).fetchall()
         return rows
 
+def insert_claude_task(conn, key, user_id, title, objective, assignee):
+    conn.execute('SELECT id FROM projects WHERE id=%s AND user_id=%s FOR UPDATE', (key, user_id))
+    n = conn.execute(
+        "SELECT count(*) AS n FROM tasks WHERE project_id=%s AND user_id=%s AND status<>'accepted'",
+        (key, user_id),
+    ).fetchone()['n']
+    if n >= MAX_OPEN_TASKS:
+        raise HTTPException(409, 'Open task limit reached.')
+    return conn.execute(
+        'INSERT INTO tasks (id, project_id, title, objective, assignee, user_id) VALUES (%s, %s, %s, %s, %s, %s) RETURNING *',
+        (uuid4(), key, title, objective, assignee, user_id),
+    ).fetchone()
+
 @app.post('/api/projects/{project_id}/tasks', status_code=201)
 def create_task(project_id: str, task: TaskCreate, request: Request):
     user = actor(request)
@@ -525,17 +538,7 @@ def create_task(project_id: str, task: TaskCreate, request: Request):
         raise HTTPException(400, str(exc))
     with db() as c:
         key = project_owned(c, project_id, user['id'])
-        c.execute('SELECT id FROM projects WHERE id=%s AND user_id=%s FOR UPDATE', (key, user['id']))
-        n = c.execute(
-            "SELECT count(*) AS n FROM tasks WHERE project_id=%s AND user_id=%s AND status<>'accepted'",
-            (key, user['id']),
-        ).fetchone()['n']
-        if n >= MAX_OPEN_TASKS:
-            raise HTTPException(409, 'Open task limit reached.')
-        return c.execute(
-            'INSERT INTO tasks (id, project_id, title, objective, assignee, user_id) VALUES (%s, %s, %s, %s, %s, %s) RETURNING *',
-            (uuid4(), key, title, objective, assignee, user['id']),
-        ).fetchone()
+        return insert_claude_task(c, key, user['id'], title, objective, assignee)
 
 @app.post('/api/projects/{project_id}/tasks/{task_id}/review')
 def review_task(project_id: str, task_id: str, review: TaskReview, request: Request):
@@ -669,6 +672,7 @@ class ChatBody(BaseModel):
     prompt: str = Field(min_length=1, max_length=3000)
     include_notes: bool = False
     model: str | None = None
+    target: str | None = None
 
 def private(payload, status_code=200):
     return JSONResponse(payload, status_code=status_code, headers=NO_STORE)
@@ -761,25 +765,74 @@ def list_chat(project_id: str, request: Request):
             (key, user['id']),
         ).fetchall()
 
+def _error_text(exc):
+    if isinstance(exc, HTTPException):
+        return exc.status_code, exc.detail if isinstance(exc.detail, str) else "Request failed."
+    return getattr(exc, "status", 502), str(exc)
+
+
+def remember_choice(user_id, provider, model, single):
+    with state_store(user_id).exclusive() as (data, save):
+        remembered = data.get("provider_models")
+        if not isinstance(remembered, dict):
+            remembered = {}
+        changed = remembered.get(provider) != model
+        remembered[provider] = model
+        data["provider_models"] = remembered
+        if single and resolve_active(data) == provider and data.get("active_model") != model:
+            data["active_model"] = model
+            changed = True
+        if changed:
+            save()
+
+
+def _readiness(state, view):
+    account = state.get("account") or {}
+    byok = state.get("byok") or {}
+    return {
+        "connected": bool(account.get("access_token")),
+        "plan": bool(view["chatgpt"]["plan_usage_enabled"]),
+        "xai_key": bool(byok.get("xai")),
+        "openai_key": bool(byok.get("openai")),
+        "models": view.get("models") or {},
+    }
+
+
 @app.post('/api/projects/{project_id}/chat')
 def chat(project_id: str, body: ChatBody, request: Request):
     user = actor(request)
-    _view, state = provider_snapshot(user['id'])
-    provider = resolve_active(state)
-    if provider == "mcp":
-        raise HTTPException(409, "No live model is selected. The prompt was not sent.")
-    cfg = runtime_settings()
-    if provider == "chatgpt" and not _view["chatgpt"]["plan_usage_enabled"]:
-        raise HTTPException(409, "ChatGPT plan usage is not enabled. Enable it, or choose an API key. Nothing was sent.")
-    if not _view["ready"] or _view["active"]["provider"] != provider:
-        raise HTTPException(409, "The selected provider is not ready. Nothing was sent.")
-    available = _view["models"].get(provider) or []
+    view, state = provider_snapshot(user['id'])
+    requested = body.target or resolve_active(state)
     try:
-        chosen = choose_model(body.model or state.get("active_model"), available)
+        targets = route_targets(requested, **_readiness(state, view))
     except ProviderError as exc:
         raise HTTPException(exc.status, str(exc))
-    if charges_byok(provider) and rates_for(chosen) is None:
-        raise HTTPException(400, f"No local price for {chosen}. The API call was not sent.")
+    live = [name for name in targets if name != "mcp"]
+    bundle = requested == "all"
+    if not live:
+        raise HTTPException(409, "No live model is selected. The prompt was not sent.")
+    plans = []
+    model_errors = []
+    for provider in live:
+        available = view["models"].get(provider) or []
+        explicit = None if bundle else body.model
+        try:
+            chosen = remembered_model(state, provider, available, explicit)
+        except ProviderError as exc:
+            if not bundle:
+                raise HTTPException(exc.status, str(exc))
+            model_errors.append({"provider": provider, "detail": str(exc), "status": exc.status})
+            continue
+        if charges_byok(provider) and rates_for(chosen) is None:
+            message = f"No local price for {chosen}. The API call was not sent."
+            if not bundle:
+                raise HTTPException(400, message)
+            model_errors.append({"provider": provider, "detail": message, "status": 400})
+            continue
+        plans.append((provider, chosen))
+    if not plans and not bundle:
+        raise HTTPException(409, "The selected provider is not ready. Nothing was sent.")
+    cfg = runtime_settings()
     with db() as c:
         key = project_owned(c, project_id, user['id'])
         notes = []
@@ -792,75 +845,119 @@ def chat(project_id: str, body: ChatBody, request: Request):
         packed = assemble_prompt(body.prompt, notes, body.include_notes)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
-    reservation = None
-    estimate = Decimal("0")
-    if charges_byok(provider):
-        try:
-            estimate = guarded_estimate(chosen, packed["instructions"], packed["prompt"], cfg["max_output"])
-            with db() as c:
-                c.execute("SELECT pg_advisory_xact_lock(872341)")
-                totals = usage_totals(c, user['id'])
-                cap_decision(totals["byok_daily_usd"], estimate, cfg["cap"])
-                reservation = c.execute(
-                    """INSERT INTO provider_usage (id, project_id, user_id, provider, billing, model, input_tokens, output_tokens, estimated_usd)
-                       VALUES (%s,%s,%s,%s,'byok',%s,0,0,%s) RETURNING id""",
-                    (uuid4(), key, user['id'], provider, chosen, estimate),
-                ).fetchone()["id"]
-        except CapExceeded as exc:
-            raise HTTPException(402, str(exc))
-        except ProviderError as exc:
-            raise HTTPException(exc.status, str(exc))
-    try:
-        text, usage = call_provider(user['id'], provider, chosen, packed)
-    except ProviderError as exc:
-        if exc.status == 401 and provider == "chatgpt":
-            _JWKS["value"] = None
+
+    def attempt_live(provider, chosen, fanout, task_id):
+        reservation = None
+        estimate = Decimal("0")
+        if charges_byok(provider):
             try:
-                refresh_login(
-                    state_store(user['id']), endpoints=oauth_endpoints(), resource=resource_from(os.environ),
-                    jwks=signing_keys(), now=time.time(), force=True,
-                )
-                text, usage = call_provider(user['id'], provider, chosen, packed)
-            except (ProviderError, OAuthError) as retry:
+                estimate = guarded_estimate(chosen, packed["instructions"], packed["prompt"], cfg["max_output"])
+                with db() as c:
+                    c.execute("SELECT pg_advisory_xact_lock(872341)")
+                    totals = usage_totals(c, user['id'])
+                    cap_decision(totals["byok_daily_usd"], estimate, cfg["cap"])
+                    reservation = c.execute(
+                        """INSERT INTO provider_usage (id, project_id, user_id, provider, billing, model, input_tokens, output_tokens, estimated_usd)
+                           VALUES (%s,%s,%s,%s,'byok',%s,0,0,%s) RETURNING id""",
+                        (uuid4(), key, user['id'], provider, chosen, estimate),
+                    ).fetchone()["id"]
+            except CapExceeded as exc:
+                raise HTTPException(402, str(exc))
+            except ProviderError as exc:
+                raise HTTPException(exc.status, str(exc))
+        try:
+            text, usage = call_provider(user['id'], provider, chosen, packed)
+        except ProviderError as exc:
+            if exc.status == 401 and provider == "chatgpt":
+                _JWKS["value"] = None
+                try:
+                    refresh_login(
+                        state_store(user['id']), endpoints=oauth_endpoints(), resource=resource_from(os.environ),
+                        jwks=signing_keys(), now=time.time(), force=True,
+                    )
+                    text, usage = call_provider(user['id'], provider, chosen, packed)
+                except (ProviderError, OAuthError) as retry:
+                    drop_reservation(reservation)
+                    raise HTTPException(getattr(retry, "status", 401), str(retry))
+            else:
                 drop_reservation(reservation)
-                raise HTTPException(getattr(retry, "status", 401), str(retry))
-        else:
+                raise HTTPException(exc.status, str(exc))
+        except OAuthError as exc:
             drop_reservation(reservation)
-            raise HTTPException(exc.status, str(exc))
-    except OAuthError as exc:
-        drop_reservation(reservation)
-        raise HTTPException(401, str(exc))
-    text = bounded_text(text)
-    cost = settle_usage(provider, chosen, usage, estimate)
-    billing = "chatgpt_plan" if provider == "chatgpt" else "byok"
-    usage_json = {
-        "input_tokens": usage["input_tokens"], "output_tokens": usage["output_tokens"],
-        "estimated_usd": money(cost), "billing": billing, "reported": bool(usage.get("reported")),
-        "model": chosen, "provider": provider,
+            raise HTTPException(401, str(exc))
+        text = bounded_text(text)
+        cost = settle_usage(provider, chosen, usage, estimate)
+        billing = "chatgpt_plan" if provider == "chatgpt" else "byok"
+        usage_json = {
+            "input_tokens": usage["input_tokens"], "output_tokens": usage["output_tokens"],
+            "estimated_usd": money(cost), "billing": billing, "reported": bool(usage.get("reported")),
+            "model": chosen, "provider": provider,
+        }
+        if fanout:
+            usage_json["fanout"] = fanout
+        if task_id:
+            usage_json["task_id"] = str(task_id)
+        with db() as c:
+            if reservation:
+                c.execute(
+                    "UPDATE provider_usage SET input_tokens=%s, output_tokens=%s, estimated_usd=%s WHERE id=%s AND user_id=%s",
+                    (usage["input_tokens"], usage["output_tokens"], cost, reservation, user['id']),
+                )
+            elif provider == "chatgpt":
+                c.execute(
+                    """INSERT INTO provider_usage (id, project_id, user_id, provider, billing, model, input_tokens, output_tokens, estimated_usd)
+                       VALUES (%s,%s,%s,'chatgpt','chatgpt_plan',%s,%s,%s,0)""",
+                    (uuid4(), key, user['id'], chosen, usage["input_tokens"], usage["output_tokens"]),
+                )
+            turn = c.execute(
+                """INSERT INTO chat_turns (id, project_id, user_id, provider, model, prompt, response, usage)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
+                (uuid4(), key, user['id'], provider, chosen, packed["prompt"], text, Jsonb(usage_json)),
+            ).fetchone()
+        return turn
+
+    if not bundle:
+        provider, chosen = plans[0]
+        turn = attempt_live(provider, chosen, None, None)
+        remember_choice(user['id'], provider, chosen, True)
+        return turn
+
+    task = None
+    errors = list(model_errors)
+    fanout = str(uuid4())
+    try:
+        title = " ".join(packed["prompt"].split())[:116]
+        with db() as c:
+            task = insert_claude_task(c, key, user['id'], title, packed["prompt"], "Claude")
+    except HTTPException as exc:
+        _status, detail = _error_text(exc)
+        errors.append({"provider": "mcp", "detail": detail, "status": _status})
+    task_id = task["id"] if task else None
+    jobs = []
+    for provider, chosen in plans:
+        def run(provider=provider, chosen=chosen):
+            return attempt_live(provider, chosen, fanout, task_id)
+        jobs.append((provider, run))
+    done, failed = run_fanout(jobs)
+    turns = []
+    for item in done:
+        turns.append(item["value"])
+        remember_choice(user['id'], item["provider"], item["value"]["model"], False)
+    for item in failed:
+        status, detail = _error_text(item["error"])
+        errors.append({"provider": item["provider"], "detail": detail, "status": status})
+    if not turns and task is None:
+        status = errors[0]["status"] if errors else 409
+        if len(errors) > 1:
+            detail = " ".join(f"{item['provider']}: {item['detail']}" for item in errors)
+        else:
+            detail = errors[0]["detail"] if errors else "Nothing was sent."
+        raise HTTPException(status, detail)
+    return {
+        "turns": turns,
+        "task": task,
+        "errors": [{"provider": item["provider"], "detail": item["detail"]} for item in errors],
     }
-    with db() as c:
-        if reservation:
-            c.execute(
-                "UPDATE provider_usage SET input_tokens=%s, output_tokens=%s, estimated_usd=%s WHERE id=%s AND user_id=%s",
-                (usage["input_tokens"], usage["output_tokens"], cost, reservation, user['id']),
-            )
-        elif provider == "chatgpt":
-            c.execute(
-                """INSERT INTO provider_usage (id, project_id, user_id, provider, billing, model, input_tokens, output_tokens, estimated_usd)
-                   VALUES (%s,%s,%s,'chatgpt','chatgpt_plan',%s,%s,%s,0)""",
-                (uuid4(), key, user['id'], chosen, usage["input_tokens"], usage["output_tokens"]),
-            )
-        turn = c.execute(
-            """INSERT INTO chat_turns (id, project_id, user_id, provider, model, prompt, response, usage)
-               VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
-            (uuid4(), key, user['id'], provider, chosen, packed["prompt"], text, Jsonb(usage_json)),
-        ).fetchone()
-    if state.get("active_model") != chosen:
-        with state_store(user['id']).exclusive() as (data, save):
-            if resolve_active(data) == provider:
-                data["active_model"] = chosen
-                save()
-    return turn
 
 @app.post('/api/projects/{project_id}/chat/{turn_id}/propose', status_code=201)
 def propose_chat(project_id: str, turn_id: str, request: Request):

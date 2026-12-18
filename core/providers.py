@@ -82,9 +82,13 @@ def bounded_text(value):
     return value[:TEXT_LIMIT - len(note)].rstrip() + note
 
 
+TARGET_ORDER = ("chatgpt", "xai", "openai", "mcp")
+SELECTABLE = ("all", "mcp", "chatgpt", "xai", "openai")
+
+
 def resolve_active(state):
     provider = (state or {}).get("active_provider") or "mcp"
-    if provider not in ("mcp", "chatgpt", "xai", "openai"):
+    if provider not in SELECTABLE:
         return "mcp"
     return provider
 
@@ -111,12 +115,20 @@ def priced_models(models):
     return [item for item in models if rates_for(item["slug"])]
 
 
+def _keep_current_model(data):
+    previous = data.get("active_provider")
+    current = data.get("active_model")
+    if previous not in ("chatgpt", "xai", "openai") or not isinstance(current, str) or not current:
+        return
+    remembered = data.get("provider_models")
+    if not isinstance(remembered, dict):
+        remembered = {}
+    remembered[previous] = current
+    data["provider_models"] = remembered
+
+
 def assign_active(data, provider, model, available, *, connected, plan, xai_key, openai_key):
     """Record the owner's provider choice. Does not call a model or copy secrets."""
-    if provider == "mcp":
-        data["active_provider"] = "mcp"
-        data["active_model"] = None
-        return data
     if provider == "chatgpt":
         if not connected:
             raise ProviderError("Continue with ChatGPT before selecting that provider.", 409, "credential")
@@ -128,17 +140,101 @@ def assign_active(data, provider, model, available, *, connected, plan, xai_key,
     elif provider == "openai":
         if not openai_key:
             raise ProviderError("Save an OpenAI API key before selecting it.", 409, "credential")
-    else:
+    elif provider not in ("all", "mcp"):
         raise ProviderError("Choose a supported provider.", 400, "provider")
+    _keep_current_model(data)
+    if provider in ("all", "mcp"):
+        data["active_provider"] = provider
+        data["active_model"] = None
+        return data
     requested = model
+    remembered = data.get("provider_models")
+    if not isinstance(remembered, dict):
+        remembered = {}
     if not requested and data.get("active_provider") == provider:
         requested = data.get("active_model")
+    if not requested:
+        requested = remembered.get(provider)
+    slugs = [item["slug"] for item in available]
+    if requested and requested not in slugs and not model:
+        requested = None
     chosen = choose_model(requested, available)
     if provider in ("xai", "openai") and rates_for(chosen) is None:
         raise ProviderError(f"No local price for {chosen}. The API call was not sent.", 400, "unpriced")
     data["active_provider"] = provider
     data["active_model"] = chosen
+    remembered[provider] = chosen
+    data["provider_models"] = remembered
     return data
+
+
+def provider_ready(name, *, connected, plan, xai_key, openai_key, models):
+    catalog = models or {}
+    if name == "mcp":
+        return True
+    if name == "chatgpt":
+        return bool(connected and plan and catalog.get("chatgpt"))
+    if name == "xai":
+        return bool(xai_key and catalog.get("xai"))
+    if name == "openai":
+        return bool(openai_key and catalog.get("openai"))
+    return False
+
+
+def connected_targets(*, connected, plan, xai_key, openai_key, models):
+    flags = dict(connected=connected, plan=plan, xai_key=xai_key, openai_key=openai_key, models=models)
+    return [name for name in TARGET_ORDER if provider_ready(name, **flags)]
+
+
+def route_targets(active, *, connected, plan, xai_key, openai_key, models):
+    """Providers that should receive this send.
+
+    ``all`` reaches every ready connection, including the Claude MCP queue.
+    A single name reaches only that connection.
+    """
+    flags = dict(connected=connected, plan=plan, xai_key=xai_key, openai_key=openai_key, models=models)
+    if active == "all":
+        return connected_targets(**flags)
+    if active not in ("mcp", "chatgpt", "xai", "openai"):
+        raise ProviderError("Choose a supported provider.", 400, "provider")
+    if provider_ready(active, **flags):
+        return [active]
+    if active == "chatgpt" and connected and not plan:
+        raise ProviderError(
+            "ChatGPT plan usage is not enabled. Enable it, or choose an API key. Nothing was sent.",
+            409,
+            "plan",
+        )
+    raise ProviderError("The selected provider is not ready. Nothing was sent.", 409, "disconnected")
+
+
+def remembered_model(state, provider, available, explicit=None):
+    """Pick a model for one provider. An explicit choice wins, then the saved one."""
+    state = state or {}
+    slugs = [item["slug"] for item in available or []]
+    requested = explicit or None
+    if not requested:
+        if state.get("active_provider") == provider and state.get("active_model"):
+            requested = state.get("active_model")
+        else:
+            saved = state.get("provider_models")
+            if isinstance(saved, dict):
+                requested = saved.get(provider)
+    if requested not in slugs:
+        requested = None
+    return choose_model(requested, available)
+
+
+def run_fanout(jobs):
+    """Run the Claude queue before live calls. One failure does not cancel the rest."""
+    ordered = sorted(enumerate(jobs), key=lambda item: (item[1][0] != "mcp", item[0]))
+    done, errors = [], []
+    for _index, (name, fn) in ordered:
+        try:
+            done.append({"provider": name, "value": fn()})
+        except Exception as exc:
+            errors.append({"provider": name, "error": exc})
+    return done, errors
 
 
 def choose_model(requested, available):
@@ -351,12 +447,15 @@ def complete_model(provider, *, credential, model, instructions, prompt, max_out
             "instructions": instructions,
             "input": [{"role": "user", "content": prompt}],
             "store": False,
-            "max_output_tokens": max_output,
         }
         stream = provider == "chatgpt"
         if stream:
+            # Sign in with ChatGPT rejects max_output_tokens on the preview
+            # Responses route. Omit it; API-key OpenAI still sends the cap.
             payload["stream"] = True
             headers["Accept"] = "text/event-stream"
+        else:
+            payload["max_output_tokens"] = max_output
     status, raw = post(url, headers, payload, stream)
     text, data = _decode(raw)
     if status >= 400:
@@ -406,17 +505,28 @@ def connection_view(state, *, totals, cap, models, max_output, authorize_host, o
     chatgpt_models = models.get("chatgpt") or []
     xai_models = models.get("xai") or static_xai_models()
     openai_models = models.get("openai") or []
+    byok = state.get("byok") or {}
+    available = connected_targets(
+        connected=connected,
+        plan=plan,
+        xai_key=bool(byok.get("xai")),
+        openai_key=bool(byok.get("openai")),
+        models={"chatgpt": chatgpt_models if connected else [], "xai": xai_models, "openai": openai_models},
+    )
     ready = False
-    if active == "mcp":
+    if active == "all":
+        ready = bool(available)
+    elif active == "mcp":
         ready = True
     elif active == "chatgpt":
         ready = plan and bool(chatgpt_models)
     elif active == "xai":
-        ready = bool((state.get("byok") or {}).get("xai")) and bool(xai_models)
+        ready = bool(byok.get("xai")) and bool(xai_models)
     elif active == "openai":
-        ready = bool((state.get("byok") or {}).get("openai")) and bool(openai_models)
+        ready = bool(byok.get("openai")) and bool(openai_models)
     view = {
         "active": {"provider": active, "model": state.get("active_model")},
+        "available": available,
         "ready": ready,
         "disconnected": active == "mcp",
         "authorize_host": authorize_host,

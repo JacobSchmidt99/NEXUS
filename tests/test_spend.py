@@ -84,6 +84,7 @@ class SpendTests(unittest.TestCase):
         chat = text.split("def chat(", 1)[1].split("\ndef ", 1)[0]
         self.assertLess(chat.index("cap_decision"), chat.index("call_provider"))
         self.assertLess(chat.index("charges_byok"), chat.index("call_provider"))
+        self.assertLess(chat.index("insert_claude_task"), chat.index("run_fanout"))
         propose = text.split("def propose_chat(", 1)[1]
         self.assertNotIn("INSERT INTO notes", propose)
         self.assertIn("memory_proposals", propose)
