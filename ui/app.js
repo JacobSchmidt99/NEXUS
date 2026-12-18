@@ -743,10 +743,11 @@ setInterval(()=>{if(!document.hidden&&!$('workspace').hidden&&!$('chat-view').hi
 const canvas=$('core'),ctx=canvas.getContext('2d');let w=0,h=0,t=0,last=0,frame=0,spriteSize='';const preference=matchMedia('(prefers-reduced-motion: reduce)');let paused=preference.matches;try{const saved=localStorage.getItem('nexus-motion');if(saved!==null)paused=saved==='paused'}catch{};
 const FIELD=Array.from({length:168},(_,i)=>{const major=i%23===0;return {x:((i*137.508)%997)/997,y:((i*73.71)%991)/991,r:major?1.2:.26+(i%4)*.15,a:major?.82:.18+(i%6)*.07,tw:.45+(i%7)*.11,ph:i*.47}});
 const STRANDS=Array.from({length:26},(_,i)=>({a:i*2.399,phase:i*.62,alpha:.16+(i%5)*.045,tilt:.52+(i%6)*.045}));
-const BODIES=[{kind:'planet',x:.12,y:.40,s:.56,ph:.4,dense:true},{kind:'planet',x:.185,y:.68,s:.27,ph:1.5,dense:false},{kind:'planet',x:.67,y:.24,s:.3,ph:2.15,dense:true},{kind:'ringed',x:.87,y:.5,s:.66,ph:.75,dense:true},{kind:'dot',x:.93,y:.15,s:.08,ph:1.2,dense:false}];
+const BODIES=[{kind:'planet',x:.12,y:.40,s:.56,ph:.4,spin:.9,dense:true},{kind:'planet',x:.185,y:.68,s:.27,ph:1.5,spin:-1.15,dense:false},{kind:'planet',x:.67,y:.24,s:.3,ph:2.15,spin:.7,dense:true},{kind:'ringed',x:.87,y:.5,s:.66,ph:.75,spin:.55,dense:true},{kind:'dot',x:.93,y:.15,s:.08,ph:1.2,spin:0,dense:false}];
 const spriteCache=new Map();
 function cssVar(name,fallback){try{if(typeof getComputedStyle!=='function')return fallback;const value=getComputedStyle(document.documentElement).getPropertyValue(name).trim();return value||fallback}catch(e){return fallback}}
-function breath(phase,amount){return paused?1:1+amount*Math.sin(t*.85+phase)}
+function breath(phase,amount){return paused?1:1+amount*Math.sin(t*1.8+phase)}
+function motionAngle(speed){return paused?0:t*speed}
 function drawHatched(g,r,dense){
   g.save();g.beginPath();g.arc(0,0,r,0,Math.PI*2);g.clip();
   const gap=Math.max(1.6,r/(dense?18:12));
@@ -797,20 +798,24 @@ function bloom(x,y,radius,alpha){
   ctx.fillStyle=glow;ctx.beginPath();ctx.arc(x,y,radius*2.7,0,Math.PI*2);ctx.fill();
 }
 function drawNexusStar(cx,cy,r){
-  const pulse=breath(0,.03);
+  const pulse=breath(0,.08),spin=motionAngle(1.15);
   ctx.save();ctx.translate(cx,cy);
-  bloom(0,0,r*(paused?1.15:1.05+0.12*Math.sin(t*0.8)),paused?0.2:0.14+0.07*Math.sin(t*0.8));
-  const drift=paused?0:Math.sin(t*.42)*.16;
+  bloom(0,0,r*(paused?1.15:1.02+0.18*Math.sin(t*1.6)),paused?0.2:0.12+0.14*Math.sin(t*1.6));
   ctx.globalCompositeOperation='lighter';
   for(const s of STRANDS){
     ctx.beginPath();
     for(let j=0;j<=72;j++){
-      const u=j/72*Math.PI*2,a=u+drift+s.phase,rad=r*pulse*(.6+.3*Math.cos(u+s.phase*.65)+.035*Math.sin(u*3));
-      const x=Math.cos(a)*rad,y=Math.sin(a)*rad*s.tilt,rot=s.a+drift*.35;
+      const u=j/72*Math.PI*2,a=u+spin+s.phase,rad=r*pulse*(.6+.3*Math.cos(u+s.phase*.65)+.035*Math.sin(u*3+(paused?0:t)));
+      const x=Math.cos(a)*rad,y=Math.sin(a)*rad*s.tilt,rot=s.a+spin*.7;
       const px=x*Math.cos(rot)-y*Math.sin(rot),py=x*Math.sin(rot)+y*Math.cos(rot);
       if(j===0)ctx.moveTo(px,py);else ctx.lineTo(px,py);
     }
     ctx.strokeStyle=`rgba(255,255,255,${s.alpha})`;ctx.lineWidth=.8;ctx.stroke();
+  }
+  for(let i=0;i<10;i++){
+    const a=spin*1.35+i*(Math.PI*2/10),rr=r*(.78+(i%3)*.14);
+    ctx.fillStyle=`rgba(255,255,255,${.45+(i%2)*.4})`;
+    ctx.beginPath();ctx.arc(Math.cos(a)*rr,Math.sin(a)*rr*.7,i%3===0?1.6:.75,0,Math.PI*2);ctx.fill();
   }
   ctx.globalCompositeOperation='source-over';
   ctx.beginPath();ctx.arc(0,0,r*.7,0,Math.PI*2);ctx.strokeStyle='rgba(255,255,255,.5)';ctx.lineWidth=1;ctx.stroke();
@@ -833,10 +838,14 @@ function drawCore(){
     const rad=unit*body.s*(narrow?0.76:1);if(rad<5)continue;
     const x=body.x*w,y=body.y*h;
     if(Math.hypot(x-cx,y-cy)<starR+rad*.9)continue;
-    const scale=breath(body.ph,.03);
-    bloom(x,y,rad*scale, .18*(paused?1:(.75+.25*Math.sin(t*.9+body.ph))));
+    const scale=breath(body.ph,.075);
+    bloom(x,y,rad*scale,.1+(paused?0.12:0.08+0.16*Math.sin(t*1.5+body.ph)));
     const sprite=bodySprite(body.kind,rad,body.dense);
-    if(sprite){const size=sprite.pad*2*scale;ctx.drawImage(sprite.canvas,x-size/2,y-size/2,size,size)}
+    if(sprite){
+      const size=sprite.pad*2*scale;
+      ctx.save();ctx.translate(x,y);ctx.rotate(motionAngle(body.spin||0));
+      ctx.drawImage(sprite.canvas,-size/2,-size/2,size,size);ctx.restore();
+    }
   }
   drawNexusStar(cx,cy,starR);
   const tile=grainCanvas();
@@ -844,9 +853,20 @@ function drawCore(){
   ctx.globalAlpha=1;ctx.globalCompositeOperation='source-over';
 }
 function tick(ms){frame=0;if(paused||document.hidden||$('hub').hidden){last=0;return}if(!last||ms-last>=33){t+=last?Math.min((ms-last)/1000,.1)*.7:0;last=ms;drawCore()}frame=requestAnimationFrame(tick)}
-function syncMotion(){if(frame)cancelAnimationFrame(frame);frame=0;last=0;$('motion').textContent=paused?'Resume motion':'Pause motion';$('motion').setAttribute('aria-pressed',String(paused));if(!paused&&!document.hidden&&!$('hub').hidden)frame=requestAnimationFrame(tick)}
+function syncMotion(){
+  if(frame)cancelAnimationFrame(frame);
+  frame=0;last=0;
+  const button=$('motion');
+  button.textContent=paused?'Off':'On';
+  button.setAttribute('aria-pressed',String(!paused));
+  button.setAttribute('aria-label',paused?'Turn animations on':'Turn animations off');
+  const root=document.documentElement;
+  if(root&&root.classList)root.classList.toggle('motion-off',paused);
+  if(!paused&&!document.hidden&&!$('hub').hidden)frame=requestAnimationFrame(tick);
+  else if(w&&h)drawCore();
+}
 function resizeCore(){if($('hub').hidden)return;w=canvas.clientWidth;h=canvas.clientHeight;if(w&&h&&ctx){const dpr=Math.min(devicePixelRatio||1,2),key=Math.round(w)+'x'+Math.round(h);if(key!==spriteSize){spriteCache.clear();spriteSize=key}canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr);if(ctx.setTransform)ctx.setTransform(dpr,0,0,dpr,0,0);drawCore()}syncMotion()}
-$('motion').onclick=()=>{paused=!paused;try{localStorage.setItem('nexus-motion',paused?'paused':'playing')}catch{}syncMotion()};document.addEventListener('visibilitychange',syncMotion);new ResizeObserver(resizeCore).observe(canvas);preference.addEventListener('change',e=>{if(e.matches){paused=true;syncMotion()}});resizeCore();
+$('motion').onclick=()=>{paused=!paused;try{localStorage.setItem('nexus-motion',paused?'paused':'playing')}catch{}syncMotion()};document.addEventListener('visibilitychange',syncMotion);new ResizeObserver(resizeCore).observe(canvas);preference.addEventListener('change',e=>{if(!e.matches)return;paused=true;try{localStorage.setItem('nexus-motion','paused')}catch(err){}syncMotion()});resizeCore();
 let authBusy=false;
 async function enterApp(me){showSignedIn(me);await api('/health');try{await loadProviders()}catch(e){notice(e.message)}readAuthResult();await loadProjects();ready=true;$('begin').disabled=false;$('nav-chat').disabled=false;$('status').textContent='Local engine ready';show('hub')}
 $('auth-toggle').onclick=()=>{authMode=authMode==='login'?'signup':'login';$('auth-submit').textContent=authMode==='login'?'Sign in':'Create account';$('auth-toggle').textContent=authMode==='login'?'Create an account':'Already have an account? Sign in';$('auth-copy').textContent=authMode==='login'?'Sign in to your workspace.':'Create an account on this NEXUS server.';$('auth-password').setAttribute('autocomplete',authMode==='login'?'current-password':'new-password');$('auth-error').textContent=''};
