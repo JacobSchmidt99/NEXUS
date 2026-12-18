@@ -6,7 +6,7 @@ Live models are optional and explicit. The primary path is **Sign in with ChatGP
 
 Each person signs in to NEXUS with an email and password. Project notes, handoffs, memory proposals, tasks, chat replies, and spend rows are stored per account. ChatGPT tokens and API keys are encrypted in Postgres with `NEXUS_MASTER_KEY` and are never returned to the browser. Vector search is not implemented. The UI is plain HTML/CSS/JS. Feature notes: `UX-PREVIEW.md`, `MCP-PREVIEW.md`, `MEMORY-PROPOSALS.md`, `TASK-CENTER.md`, and `desktop/README.md`. Agent rules: `AGENTS.md`.
 
-Brainstorm simulation (Settings → Advanced settings) still runs static templates inside the core. It does not call a model.
+Brainstorm simulation (Settings → Advanced settings) still runs static templates inside the core. It does not call a model. Live multi-model collaboration is a separate action in the conversation composer.
 
 ## Windows setup
 1. Install and start Docker Desktop with WSL 2 and Linux containers: https://docs.docker.com/desktop/setup/install/windows-install/
@@ -44,6 +44,15 @@ The cap defaults to **$1.00 per day** of estimated BYOK spend (`NEXUS_BYOK_DAILY
 
 Set the active provider in Settings. With none selected, the composer keeps the Claude MCP queue and does not call a model.
 
+## Multi-model collaboration
+**Collaborate** in a conversation runs a fixed three-round workflow on the live models chosen with **Send to**:
+
+1. **Draft** — each ready live model answers the prompt.
+2. **Critique** — each model reads the other drafts and names gaps, disagreements, and improvements. With only one live model, this round is a labeled self-critique.
+3. **Final synthesis** — one participating model writes a consolidated answer. The card names that provider and model.
+
+ChatGPT plan calls stay at $0 extra API spend and do not send `max_output_tokens`. API-key calls check the daily cap before they are sent. If one model fails or hits the cap, its card shows the error and the others continue. Cancel stops the run between calls. When Send to is All LLMs, Claude is queued and does not join the live rounds. Runs are stored for the signed-in account and workspace. **Propose memory from synthesis** creates a suggestion; it is not saved memory until you approve it. Approved memory is included only when **Include approved memory** is checked.
+
 ## Troubleshooting
 - `docker compose ps` shows service status. `docker compose logs --tail=100 core db ui` shows logs. Core runs without access logs so authorization codes are not written there. Refresh the dashboard if it loads before core is ready.
 - `docker compose down` stops the stack and keeps the database. `docker compose down -v` **permanently deletes** it. Do not use it for a normal shutdown.
@@ -65,6 +74,7 @@ Image tags are major-series tags, not digests. A full Windows runtime pass (Dock
 - **Step 1** removes n8n from startup, Compose, and `/api/brainstorm`. Static simulation stays in-process.
 - **Step 2** adds Sign in with ChatGPT, optional capped API keys, and explicit model calls from the composer. Memory writes stay approval-gated. The MCP queue remains when no live provider is selected.
 - **Accounts** add email sign-in, per-user ownership, encrypted provider credentials, and revocable remote MCP tokens.
+- **Collaboration** runs a bounded Draft, Critique, and Synthesize pass across the selected live models and stores it for that account and workspace.
 
 ## Blank slate
 A fresh database has no sample projects, notes, or suggested prompts. Existing volumes are kept across upgrades. No API key is required to open the app.

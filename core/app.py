@@ -7,6 +7,7 @@ from urllib.parse import urlparse
 from uuid import UUID, uuid4
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
+from psycopg.errors import UniqueViolation
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 from starlette.routing import Route
@@ -37,6 +38,12 @@ from providers import (
     ProviderError, assemble_prompt, assign_active, bounded_text, complete_model,
     connection_view, fetch_model_list, guarded_estimate, https_base, priced_models,
     proposal_draft, remembered_model, resolve_active, route_targets, run_fanout, settle_usage,
+)
+from collab import (
+    PROPOSAL_SOURCE as COLLAB_PROPOSAL_SOURCE,
+    CollabCancelled, CollaborationError, cancel_run, finish_run, insert_output, insert_run,
+    load_runs, parse_run_id, prepare_paid_call, required_run_id, run_cancelled, run_rounds,
+    synthesis_excerpt,
 )
 from user_state import EncryptedUserStore
 
@@ -183,6 +190,70 @@ def call_provider(user_id, provider, model, packed):
         provider, credential=credential, model=model, instructions=packed["instructions"],
         prompt=packed["prompt"], max_output=cfg["max_output"], base_url=base,
     )
+
+def _collab_complete(user_id, provider, model, instructions, prompt):
+    packed = {"instructions": instructions, "prompt": prompt}
+    try:
+        return call_provider(user_id, provider, model, packed)
+    except ProviderError as exc:
+        if exc.status != 401 or provider != "chatgpt":
+            raise
+        _JWKS["value"] = None
+        refresh_login(
+            state_store(user_id), endpoints=oauth_endpoints(), resource=resource_from(os.environ),
+            jwks=signing_keys(), now=time.time(), force=True,
+        )
+        return call_provider(user_id, provider, model, packed)
+
+def invoke_collab_model(user_id, project_id, provider, model, instructions, prompt):
+    """One collaboration call. The daily cap is checked before a paid request is sent."""
+    cfg = runtime_settings()
+    estimate = Decimal("0")
+    reservation = None
+    if charges_byok(provider):
+        with db() as c:
+            # Same lock as single-turn chat so the account cap is one total.
+            c.execute("SELECT pg_advisory_xact_lock(872341)")
+            totals = usage_totals(c, user_id)
+            estimate = prepare_paid_call(
+                provider, model, instructions, prompt, cfg["max_output"],
+                totals["byok_daily_usd"], cfg["cap"],
+            )
+            reservation = c.execute(
+                """INSERT INTO provider_usage (id, project_id, user_id, provider, billing, model, input_tokens, output_tokens, estimated_usd)
+                   VALUES (%s,%s,%s,%s,'byok',%s,0,0,%s) RETURNING id""",
+                (uuid4(), project_id, user_id, provider, model, estimate),
+            ).fetchone()["id"]
+    try:
+        text, usage = _collab_complete(user_id, provider, model, instructions, prompt)
+    except Exception:
+        drop_reservation(reservation)
+        raise
+    text = bounded_text(text)
+    cost = settle_usage(provider, model, usage, estimate)
+    billing = "chatgpt_plan" if provider == "chatgpt" else "byok"
+    with db() as c:
+        if reservation:
+            c.execute(
+                "UPDATE provider_usage SET input_tokens=%s, output_tokens=%s, estimated_usd=%s WHERE id=%s AND user_id=%s",
+                (usage["input_tokens"], usage["output_tokens"], cost, reservation, user_id),
+            )
+        elif provider == "chatgpt":
+            c.execute(
+                """INSERT INTO provider_usage (id, project_id, user_id, provider, billing, model, input_tokens, output_tokens, estimated_usd)
+                   VALUES (%s,%s,%s,'chatgpt','chatgpt_plan',%s,%s,%s,0)""",
+                (uuid4(), project_id, user_id, model, usage["input_tokens"], usage["output_tokens"]),
+            )
+    return {
+        "text": text,
+        "usage": {
+            "input_tokens": usage["input_tokens"],
+            "output_tokens": usage["output_tokens"],
+            "estimated_usd": money(cost),
+            "billing": billing,
+            "reported": bool(usage.get("reported")),
+        },
+    }
 
 app = FastAPI(title='NEXUS Core', lifespan=lifespan)
 
@@ -674,6 +745,13 @@ class ChatBody(BaseModel):
     model: str | None = None
     target: str | None = None
 
+class CollabBody(BaseModel):
+    prompt: str = Field(min_length=1, max_length=3000)
+    include_notes: bool = False
+    target: str | None = Field(default=None, max_length=32)
+    model: str | None = Field(default=None, max_length=80)
+    id: str | None = Field(default=None, max_length=80)
+
 def private(payload, status_code=200):
     return JSONResponse(payload, status_code=status_code, headers=NO_STORE)
 
@@ -994,4 +1072,190 @@ def propose_chat(project_id: str, turn_id: str, request: Request):
         return c.execute(
             "INSERT INTO memory_proposals (id, project_id, user_id, source, body) VALUES (%s,%s,%s,%s,%s) RETURNING *",
             (uuid4(), key, user['id'], source, body),
+        ).fetchone()
+
+def _collab_run_id(value, optional):
+    try:
+        return parse_run_id(value) if optional else required_run_id(value)
+    except CollaborationError as exc:
+        raise HTTPException(400, str(exc))
+
+def _owned_collab(conn, project_id, run_id, user_id):
+    key = project_owned(conn, project_id, user_id)
+    run_key = _collab_run_id(run_id, False)
+    return key, run_key
+
+def _close_collab(run_id, user_id, status, synthesizer, synthesis, error):
+    with db() as c:
+        finish_run(c, run_id, user_id, status=status, synthesizer=synthesizer, synthesis=synthesis, error=error)
+
+@app.post('/api/projects/{project_id}/collab', status_code=201)
+def start_collab(project_id: str, body: CollabBody, request: Request):
+    user = actor(request)
+    run_id = _collab_run_id(body.id, True)
+    view, state = provider_snapshot(user['id'])
+    requested = body.target or resolve_active(state)
+    try:
+        targets = route_targets(requested, **_readiness(state, view))
+    except ProviderError as exc:
+        raise HTTPException(exc.status, str(exc))
+    live = [name for name in targets if name != "mcp"]
+    if not live:
+        raise HTTPException(409, "Collaboration needs a connected live model. Nothing was sent.")
+    bundle = requested == "all"
+    plans, plan_errors = [], []
+    for provider in live:
+        available = view["models"].get(provider) or []
+        explicit = None if bundle else body.model
+        try:
+            chosen = remembered_model(state, provider, available, explicit)
+        except ProviderError as exc:
+            if not bundle:
+                raise HTTPException(exc.status, str(exc))
+            plan_errors.append({"provider": provider, "model": None, "error": str(exc)})
+            continue
+        if charges_byok(provider) and rates_for(chosen) is None:
+            message = f"No local price for {chosen}. The API call was not sent."
+            if not bundle:
+                raise HTTPException(400, message)
+            plan_errors.append({"provider": provider, "model": chosen, "error": message})
+            continue
+        plans.append({"provider": provider, "model": chosen})
+    if not plans:
+        if plan_errors:
+            raise HTTPException(409, " ".join(f"{row['provider']}: {row['error']}" for row in plan_errors))
+        raise HTTPException(409, "No live model is ready. Nothing was sent.")
+    try:
+        prompt = assemble_prompt(body.prompt, [], False)["prompt"]
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    with db() as c:
+        key = project_owned(c, project_id, user['id'])
+        notes = []
+        if body.include_notes:
+            notes = [row["body"] for row in c.execute(
+                "SELECT body FROM notes WHERE project_id=%s AND user_id=%s ORDER BY created_at DESC, id DESC LIMIT 20",
+                (key, user['id']),
+            ).fetchall()]
+        task, task_error = None, None
+        if "mcp" in targets:
+            try:
+                title = " ".join(prompt.split())[:116] or "Collaboration"
+                task = insert_claude_task(c, key, user['id'], title, prompt, "Claude")
+            except HTTPException as exc:
+                task_error = exc.detail if isinstance(exc.detail, str) else "Claude was not queued."
+        alone = len(plans) == 1 and not plan_errors
+        try:
+            insert_run(
+                c, run_id, user['id'], key, prompt, body.include_notes, alone,
+                task["id"] if task else None, task_error,
+            )
+        except UniqueViolation:
+            raise HTTPException(409, "That collaboration id is already in use.")
+
+    def cancelled():
+        with db() as c:
+            return run_cancelled(c, run_id, user['id'])
+
+    def on_output(round_index, role, row):
+        with db() as c:
+            insert_output(c, uuid4(), run_id, user['id'], round_index, role, row)
+
+    def call(provider, model, instructions, user_prompt):
+        if cancelled():
+            raise CollabCancelled()
+        return invoke_collab_model(user['id'], key, provider, model, instructions, user_prompt)
+
+    try:
+        result = run_rounds(
+            plans, prompt, notes, include_notes=body.include_notes, call=call, cancelled=cancelled,
+            on_output=on_output, prefailed=plan_errors, self_critique=alone,
+        )
+    except CollaborationError as exc:
+        _close_collab(run_id, user['id'], "failed", None, None, str(exc))
+        raise HTTPException(400, str(exc))
+    except Exception:
+        _close_collab(run_id, user['id'], "failed", None, None, "The collaboration stopped because of an internal error.")
+        raise
+    error = None
+    if result["status"] == "failed":
+        error = "The collaboration did not produce a final synthesis."
+    _close_collab(run_id, user['id'], result["status"], result["synthesizer"], result["synthesis"], error)
+    single = not bundle
+    for row in result["rounds"][0]["outputs"] + result["rounds"][1]["outputs"] + result["rounds"][2]["outputs"]:
+        if row.get("status") == "ok" and row.get("model"):
+            remember_choice(user['id'], row["provider"], row["model"], single)
+    with db() as c:
+        found = load_runs(c, user['id'], key, run_id)
+    if not found:
+        raise HTTPException(404, "Collaboration not found.")
+    return private(found[0], 201)
+
+@app.get('/api/projects/{project_id}/collab')
+def list_collab(project_id: str, request: Request):
+    user = actor(request)
+    with db() as c:
+        key = project_owned(c, project_id, user['id'])
+        return private(load_runs(c, user['id'], key))
+
+@app.get('/api/projects/{project_id}/collab/{run_id}')
+def get_collab(project_id: str, run_id: str, request: Request):
+    user = actor(request)
+    with db() as c:
+        key, run_key = _owned_collab(c, project_id, run_id, user['id'])
+        found = load_runs(c, user['id'], key, run_key)
+    if not found:
+        raise HTTPException(404, "Collaboration not found.")
+    return private(found[0])
+
+@app.post('/api/projects/{project_id}/collab/{run_id}/cancel')
+def cancel_collab(project_id: str, run_id: str, request: Request):
+    user = actor(request)
+    with db() as c:
+        key, run_key = _owned_collab(c, project_id, run_id, user['id'])
+        current = c.execute(
+            "SELECT status FROM collab_runs WHERE id=%s AND user_id=%s AND project_id=%s",
+            (run_key, user['id'], key),
+        ).fetchone()
+        if not current:
+            raise HTTPException(404, "Collaboration not found.")
+        if current["status"] != "running":
+            raise HTTPException(409, "This collaboration is no longer running.")
+        cancel_run(c, run_key, user['id'], key)
+        found = load_runs(c, user['id'], key, run_key)
+    return private(found[0])
+
+@app.post('/api/projects/{project_id}/collab/{run_id}/propose', status_code=201)
+def propose_collab(project_id: str, run_id: str, request: Request):
+    user = actor(request)
+    with db() as c:
+        key, run_key = _owned_collab(c, project_id, run_id, user['id'])
+        c.execute("SELECT id FROM projects WHERE id=%s AND user_id=%s FOR UPDATE", (key, user['id']))
+        run = c.execute(
+            "SELECT status, synthesis FROM collab_runs WHERE id=%s AND project_id=%s AND user_id=%s",
+            (run_key, key, user['id']),
+        ).fetchone()
+        if not run:
+            raise HTTPException(404, "Collaboration not found.")
+        if run["status"] == "running":
+            raise HTTPException(409, "This collaboration is still running.")
+        try:
+            body = synthesis_excerpt(run["synthesis"])
+        except CollaborationError as exc:
+            raise HTTPException(400, str(exc))
+        existing = c.execute(
+            "SELECT * FROM memory_proposals WHERE project_id=%s AND user_id=%s AND body=%s AND status='pending' LIMIT 1",
+            (key, user['id'], body),
+        ).fetchone()
+        if existing:
+            return existing
+        count = c.execute(
+            "SELECT count(*) AS n FROM memory_proposals WHERE project_id=%s AND user_id=%s AND status='pending'",
+            (key, user['id']),
+        ).fetchone()["n"]
+        if count >= MAX_PENDING:
+            raise HTTPException(409, "Pending proposal limit reached. Review existing suggestions first.")
+        return c.execute(
+            "INSERT INTO memory_proposals (id, project_id, user_id, source, body) VALUES (%s,%s,%s,%s,%s) RETURNING *",
+            (uuid4(), key, user['id'], COLLAB_PROPOSAL_SOURCE, body),
         ).fetchone()
