@@ -743,7 +743,7 @@ setInterval(()=>{if(!document.hidden&&!$('workspace').hidden&&!$('chat-view').hi
 const canvas=$('core'),ctx=canvas.getContext('2d');let w=0,h=0,t=0,last=0,frame=0,spriteSize='';const preference=matchMedia('(prefers-reduced-motion: reduce)');let paused=preference.matches;try{const saved=localStorage.getItem('nexus-motion');if(saved!==null)paused=saved==='paused'}catch{};
 const FIELD=Array.from({length:168},(_,i)=>{const major=i%23===0;return {x:((i*137.508)%997)/997,y:((i*73.71)%991)/991,r:major?1.2:.26+(i%4)*.15,a:major?.82:.18+(i%6)*.07,tw:.45+(i%7)*.11,ph:i*.47}});
 const STRANDS=Array.from({length:26},(_,i)=>({a:i*2.399,phase:i*.62,alpha:.16+(i%5)*.045,tilt:.52+(i%6)*.045}));
-const BODIES=[{kind:'planet',x:.12,y:.40,s:.56,ph:.4,spin:.9,dense:true},{kind:'planet',x:.185,y:.68,s:.27,ph:1.5,spin:-1.15,dense:false},{kind:'planet',x:.67,y:.24,s:.3,ph:2.15,spin:.7,dense:true},{kind:'ringed',x:.87,y:.5,s:.66,ph:.75,spin:.55,dense:true},{kind:'dot',x:.93,y:.15,s:.08,ph:1.2,spin:0,dense:false}];
+const BODIES=[{kind:'planet',x:.12,y:.40,s:.56,ph:.4,spin:.9,dense:true},{kind:'planet',x:.185,y:.68,s:.27,ph:1.5,spin:-1.15,dense:false},{kind:'planet',x:.67,y:.24,s:.3,ph:2.15,spin:.7,dense:true},{kind:'ringed',x:.87,y:.5,s:.66,ph:.75,spin:1.35,dense:true},{kind:'dot',x:.93,y:.15,s:.08,ph:1.2,spin:0,dense:false}];
 const spriteCache=new Map();
 let showers=[],nextShower=1.8;
 function cssVar(name,fallback){try{if(typeof getComputedStyle!=='function')return fallback;const value=getComputedStyle(document.documentElement).getPropertyValue(name).trim();return value||fallback}catch(e){return fallback}}
@@ -761,14 +761,14 @@ function drawHatched(g,r,dense){
   g.beginPath();g.arc(-r*.1,-r*.05,r*.16,.2,Math.PI*1.2);g.strokeStyle='rgba(255,255,255,.95)';g.lineWidth=Math.max(1,r/18);g.stroke();
   g.restore();g.beginPath();g.arc(0,0,r,0,Math.PI*2);g.strokeStyle='rgba(255,255,255,.92)';g.lineWidth=Math.max(1,r/24);g.stroke();
 }
-function drawRinged(g,r,dense){
-  const rot=-.28;
-  const stroke=(start,end,mul)=>{
-    for(const [sx,sy,width] of [[1.32,.26,1.15],[1.52,.3,.8],[1.72,.34,.5],[1.9,.38,.32]]){
-      g.beginPath();g.ellipse(0,0,r*sx,r*sy,rot,start,end);g.strokeStyle=`rgba(255,255,255,${.88*mul})`;g.lineWidth=Math.max(.6,width);g.stroke();
-    }
-  };
-  stroke(Math.PI,Math.PI*2,.62);drawHatched(g,r,dense);stroke(0,Math.PI,1);
+function drawRingArc(x,y,r,spin,half){
+  ctx.save();ctx.translate(x,y);ctx.rotate(spin);
+  const start=half==='back'?Math.PI:0,end=half==='back'?Math.PI*2:Math.PI,mul=half==='back'?.55:1;
+  for(const [sx,sy,width] of [[1.38,.3,1.25],[1.58,.34,.85],[1.78,.38,.55],[1.98,.42,.35]]){
+    ctx.beginPath();ctx.ellipse(0,0,r*sx,r*sy,-.42,start,end);
+    ctx.strokeStyle=`rgba(255,255,255,${.92*mul})`;ctx.lineWidth=Math.max(.7,width);ctx.stroke();
+  }
+  ctx.restore();
 }
 function bodySprite(kind,radius,dense){
   const dpr=Math.min(devicePixelRatio||1,2),key=kind+':'+Math.round(radius*10)+':'+(dense?1:0)+':'+dpr;
@@ -778,7 +778,6 @@ function bodySprite(kind,radius,dense){
   if(!g||typeof g.arc!=='function')return null;
   g.scale(dpr,dpr);g.translate(pad,pad);
   if(kind==='dot'){g.fillStyle='#fff';g.beginPath();g.arc(0,0,Math.max(1,radius),0,Math.PI*2);g.fill()}
-  else if(kind==='ringed')drawRinged(g,radius,dense);
   else drawHatched(g,radius,dense!==false);
   const sprite={canvas:c,pad};spriteCache.set(key,sprite);return sprite;
 }
@@ -867,14 +866,12 @@ function drawCore(){
     const rad=unit*body.s*(narrow?0.76:1);if(rad<5)continue;
     const x=body.x*w,y=body.y*h;
     if(Math.hypot(x-cx,y-cy)<starR+rad*.9)continue;
-    const scale=breath(body.ph,.075);
-    bloom(x,y,rad*scale,.1+(paused?0.12:0.08+0.16*Math.sin(t*1.5+body.ph)));
-    const sprite=bodySprite(body.kind,rad,body.dense);
-    if(sprite){
-      const size=sprite.pad*2*scale;
-      ctx.save();ctx.translate(x,y);ctx.rotate(motionAngle(body.spin||0));
-      ctx.drawImage(sprite.canvas,-size/2,-size/2,size,size);ctx.restore();
-    }
+    const glow=paused?0.2:0.12+0.16*Math.sin(t*1.5+body.ph);
+    bloom(x,y,rad*(paused?1.2:1.08+0.16*Math.sin(t*1.5+body.ph)),glow);
+    if(body.kind==='ringed')drawRingArc(x,y,rad,motionAngle(body.spin||.7),'back');
+    const sprite=bodySprite(body.kind==='ringed'?'planet':body.kind,rad,body.dense);
+    if(sprite){const size=sprite.pad*2;ctx.drawImage(sprite.canvas,x-size/2,y-size/2,size,size)}
+    if(body.kind==='ringed')drawRingArc(x,y,rad,motionAngle(body.spin||.7),'front');
   }
   drawNexusStar(cx,cy,starR);
   drawShooters();
