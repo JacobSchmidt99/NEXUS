@@ -43,6 +43,7 @@ from providers import (
     merge_provider_streams, priced_models, proposal_draft, remembered_model, reserve_calls,
     resolve_active, route_targets, run_fanout, settle_usage, stream_model,
 )
+from hub import hub_summary
 from collab import (
     PROPOSAL_SOURCE as COLLAB_PROPOSAL_SOURCE,
     CollabCancelled, CollaborationError, cancel_run, finish_run, insert_output, insert_run,
@@ -105,6 +106,14 @@ def usage_totals(c, user_id, now=None):
         (user_id, start_of_month(clock)),
     ).fetchall()
     return summarize(rows, clock)
+
+def usage_ledger(c, user_id, now=None):
+    """Per-provider usage rows for the hub. Same window as usage_totals."""
+    clock = now or datetime.now(timezone.utc)
+    return c.execute(
+        "SELECT provider, billing, input_tokens, output_tokens, estimated_usd, created_at FROM provider_usage WHERE user_id=%s AND created_at >= %s",
+        (user_id, start_of_month(clock)),
+    ).fetchall()
 
 def _remember_models(user_id, kind, loader, force):
     now = time.time()
@@ -763,6 +772,15 @@ def private(payload, status_code=200):
 def provider_status(request: Request, refresh: bool = False):
     view, _state = provider_snapshot(actor(request)['id'], force=refresh)
     return private(view)
+
+@app.get('/api/hub')
+def hub_status(request: Request):
+    user = actor(request)
+    view, _state = provider_snapshot(user['id'])
+    clock = datetime.now(timezone.utc)
+    with db() as c:
+        rows = usage_ledger(c, user['id'], clock)
+    return private(hub_summary(view, rows, clock))
 
 @app.post('/api/auth/chatgpt/start')
 def chatgpt_start(body: SignIn, request: Request):

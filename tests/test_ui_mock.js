@@ -37,6 +37,7 @@ const fetch=async (url,opts={})=>{const method=opts.method||'GET',data=opts.body
  else if(url==='/api/mcp-tokens')out=[];
  else if(url==='/api/secrets')out=[];
  else if(url==='/api/providers'||url.startsWith('/api/providers?'))out=providerState;
+ else if(url==='/api/hub')out={live_count:0,providers:[],prompt_queue:{id:'mcp',label:'Claude',role:'Prompt Queue / MCP',live:false,detail:'Queues markdown prompts for Claude. Not a live model connection.'},cap_usd:'1.00'};
  else if(url==='/api/auth/chatgpt/start')out={authorize_url:'https://auth.openai.com/api/accounts/authorize?client_id=dynamic_agent_client'};
  else if(url==='/api/auth/chatgpt/disconnect')out=providerState;
  else if(url==='/api/providers/byok')out=providerState;
@@ -130,12 +131,13 @@ function boot(fetchImpl,search=''){
  assert(calls.some(x=>x.data?.remember===true));
  ids['nav-settings'].onclick();assert.equal(ids.setup.hidden,false);ids.continue.onclick();await flush();assert.equal(ids['tools-view'].hidden,false);ids['advanced-memory'].onclick();assert.equal(ids['memory-view'].hidden,false);
  assert.equal(ids['chat-view'].hidden,true);
- ids['advanced-back'].onclick();assert.equal(ids['tools-view'].hidden,false);ids['nav-home'].onclick();assert.equal(ids.hub.hidden,false);assert.equal(ids['hub-agents'].children.length,4);assert.equal(ids.usage.children.length,3);assert(ids.counts.textContent.includes('$0.0000'));assert(ids.counts.textContent.includes('$1.00'));assert(ids.counts.textContent.includes('API '));assert(html.includes('>Continue with ChatGPT</button>'));assert(html.includes('https://chatgpt.com/#settings'));assert(html.includes('Using ChatGPT plan'));assert.equal(ids['chatgpt-plan-badge'].hidden,true);
+ ids['advanced-back'].onclick();assert.equal(ids['tools-view'].hidden,false);ids['nav-home'].onclick();assert.equal(ids.hub.hidden,false);assert.equal(ids['hub-agents'].children.length,4);assert.equal(ids.usage.children.length,3);assert(ids.counts.textContent.includes('$0.0000'));assert(ids.counts.textContent.includes('$1.00'));assert(ids.counts.textContent.includes('API '));assert.equal(ids['live-count'].textContent,'0 live');assert(find(ids['live-chart'],'No live models connected.'));assert(find(ids['prompt-queue'],'Prompt Queue / MCP'));assert(!find(ids['live-chart'],'Claude'));assert(find(ids['usage-chart'],'No connected models yet.'));assert(!find(ids['usage-chart'],'0 in / 0 out'));assert(html.includes('>Continue with ChatGPT</button>'));assert(html.includes('https://chatgpt.com/#settings'));assert(html.includes('Using ChatGPT plan'));assert.equal(ids['chatgpt-plan-badge'].hidden,true);
  assert.equal(ids['settings-email'].textContent,'owner@example.com');
  assert.equal(ids['account-email'].textContent,'owner@example.com');
  await ids['chatgpt-connect'].onclick();await flush();assert.equal(ctx.location.assigned,'https://auth.openai.com/api/accounts/authorize?client_id=dynamic_agent_client');
  providerState={...providerState,active:{provider:'chatgpt',model:'gpt-test'},available:['chatgpt','mcp'],ready:true,disconnected:false,chatgpt:{registered:true,connected:true,email:'owner@example.com',plan_usage_enabled:true,sharing:true,models:[{slug:'gpt-test',display_name:'GPT Test'}]},models:{...providerState.models,chatgpt:[{slug:'gpt-test',display_name:'GPT Test'}]}};
  ctx.applyProviderStatus(providerState);
+ assert.equal(ids['live-count'].textContent,'1 live');assert(find(ids['live-chart'],'ChatGPT plan'));assert(!find(ids['live-chart'],'Claude'));assert(find(ids['usage-chart'],'No requests yet'));assert(!find(ids['usage-chart'],'$0.0000'));
  assert.equal(ids['chatgpt-plan-badge'].hidden,false);assert(ids['chatgpt-status'].textContent.includes('owner@example.com'));assert(ids['composer-mode'].textContent.includes('ChatGPT plan'));
  ids['include-memory'].checked=true;ids['task-objective'].value='Hello model';await ids['task-form'].onsubmit({preventDefault(){}});await flush();
  assert(calls.some(x=>x.url.endsWith('/chat/stream')&&x.method==='POST'&&x.data.include_notes===true&&x.data.prompt==='Hello model'&&x.data.target==='chatgpt'&&x.headers.Accept==='text/event-stream'&&x.headers['X-CSRF-Token']==='csrf-test'));
@@ -156,6 +158,10 @@ function boot(fetchImpl,search=''){
  assert(ids['composer-mode'].textContent.includes('Grok'));
  assert(find(ids['hub-agents'],'Included in All LLMs'));
  assert(find(ids['hub-agents'],'Queued with All LLMs'));
+ assert(find(ids['hub-agents'],'Prompt Queue / MCP'));
+ assert.equal(ids['live-count'].textContent,'2 live');
+ assert(find(ids['live-chart'],'xAI Grok'));
+ assert(!find(ids['live-chart'],'OpenAI API'));
  assert.equal(ids['composer-model'].hidden,true);
  ids['task-objective'].value='Ask everyone';
  await ids['task-form'].onsubmit({preventDefault(){}});
