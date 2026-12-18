@@ -758,7 +758,6 @@ function drawHatched(g,r,dense){
     for(let i=0;i<=steps;i++){const u=i/steps,x=-half+u*2*half,yy=y+Math.sin(u*Math.PI*waves+ny*5.2)*gap*.4;if(i===0)g.moveTo(x,yy);else g.lineTo(x,yy)}
     g.strokeStyle=`rgba(255,255,255,${.42+.55*(1-Math.min(1,Math.abs(ny)))})`;g.lineWidth=Math.max(.7,r/32);g.stroke();
   }
-  g.beginPath();g.arc(-r*.1,-r*.05,r*.16,.2,Math.PI*1.2);g.strokeStyle='rgba(255,255,255,.95)';g.lineWidth=Math.max(1,r/18);g.stroke();
   g.restore();g.beginPath();g.arc(0,0,r,0,Math.PI*2);g.strokeStyle='rgba(255,255,255,.92)';g.lineWidth=Math.max(1,r/24);g.stroke();
 }
 const RING_BANDS=[[1.42,.3,1.05,1.35],[1.64,.35,.72,.95],[1.86,.4,.48,.7]];
