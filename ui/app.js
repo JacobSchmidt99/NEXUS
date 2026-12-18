@@ -761,12 +761,41 @@ function drawHatched(g,r,dense){
   g.beginPath();g.arc(-r*.1,-r*.05,r*.16,.2,Math.PI*1.2);g.strokeStyle='rgba(255,255,255,.95)';g.lineWidth=Math.max(1,r/18);g.stroke();
   g.restore();g.beginPath();g.arc(0,0,r,0,Math.PI*2);g.strokeStyle='rgba(255,255,255,.92)';g.lineWidth=Math.max(1,r/24);g.stroke();
 }
-function drawRingArc(x,y,r,spin,half){
-  ctx.save();ctx.translate(x,y);ctx.rotate(spin);
-  const start=half==='back'?Math.PI:0,end=half==='back'?Math.PI*2:Math.PI,mul=half==='back'?.55:1;
-  for(const [sx,sy,width] of [[1.38,.3,1.25],[1.58,.34,.85],[1.78,.38,.55],[1.98,.42,.35]]){
-    ctx.beginPath();ctx.ellipse(0,0,r*sx,r*sy,-.42,start,end);
-    ctx.strokeStyle=`rgba(255,255,255,${.92*mul})`;ctx.lineWidth=Math.max(.7,width);ctx.stroke();
+const RING_BANDS=[[1.42,.3,1.05,1.35],[1.64,.35,.72,.95],[1.86,.4,.48,.7]];
+const RING_TILT=-.22;
+function ringPoint(theta,rx,ry){
+  const px=Math.cos(theta)*rx,py=Math.sin(theta)*ry,c=Math.cos(RING_TILT),s=Math.sin(RING_TILT);
+  return [px*c-py*s,px*s+py*c];
+}
+function drawOrbitRings(x,y,r,phase,side){
+  ctx.save();ctx.translate(x,y);ctx.lineCap='round';
+  for(const [sx,sy,width,speed] of RING_BANDS){
+    const rx=r*sx,ry=r*sy,head=(phase||0)*speed;
+    ctx.beginPath();let started=false;
+    for(let i=0;i<=48;i++){
+      const theta=i/48*Math.PI*2,pt=ringPoint(theta,rx,ry),front=pt[1]>=-ry*.08;
+      if(front!==(side==='front')){started=false;continue}
+      if(!started){ctx.moveTo(pt[0],pt[1]);started=true}else ctx.lineTo(pt[0],pt[1]);
+    }
+    ctx.strokeStyle=side==='front'?'rgba(255,255,255,.78)':'rgba(255,255,255,.34)';
+    ctx.lineWidth=Math.max(.6,width);ctx.stroke();
+    ctx.beginPath();started=false;
+    for(let i=0;i<=64;i++){
+      const theta=i/64*Math.PI*2;
+      let delta=((theta-head)%(Math.PI*2)+Math.PI*2)%(Math.PI*2);
+      if(delta>Math.PI)delta-=Math.PI*2;
+      if(Math.abs(delta)>.7){started=false;continue}
+      const pt=ringPoint(theta,rx,ry),front=pt[1]>=-ry*.08;
+      if(front!==(side==='front')){started=false;continue}
+      if(!started){ctx.moveTo(pt[0],pt[1]);started=true}else ctx.lineTo(pt[0],pt[1]);
+    }
+    ctx.strokeStyle=side==='front'?'rgba(255,255,255,.95)':'rgba(255,255,255,.45)';
+    ctx.lineWidth=Math.max(1.1,width+0.6);ctx.stroke();
+    const tip=ringPoint(head,rx,ry),tipFront=tip[1]>=-ry*.08;
+    if(tipFront===(side==='front')){
+      ctx.fillStyle=side==='front'?'rgba(255,255,255,.96)':'rgba(255,255,255,.5)';
+      ctx.beginPath();ctx.arc(tip[0],tip[1],side==='front'?1.7:1.05,0,Math.PI*2);ctx.fill();
+    }
   }
   ctx.restore();
 }
@@ -868,10 +897,11 @@ function drawCore(){
     if(Math.hypot(x-cx,y-cy)<starR+rad*.9)continue;
     const glow=paused?0.2:0.12+0.16*Math.sin(t*1.5+body.ph);
     bloom(x,y,rad*(paused?1.2:1.08+0.16*Math.sin(t*1.5+body.ph)),glow);
-    if(body.kind==='ringed')drawRingArc(x,y,rad,motionAngle(body.spin||.7),'back');
+    const orbit=motionAngle(body.kind==='ringed'?1.15:0);
+    if(body.kind==='ringed')drawOrbitRings(x,y,rad,orbit,'back');
     const sprite=bodySprite(body.kind==='ringed'?'planet':body.kind,rad,body.dense);
     if(sprite){const size=sprite.pad*2;ctx.drawImage(sprite.canvas,x-size/2,y-size/2,size,size)}
-    if(body.kind==='ringed')drawRingArc(x,y,rad,motionAngle(body.spin||.7),'front');
+    if(body.kind==='ringed')drawOrbitRings(x,y,rad,orbit,'front');
   }
   drawNexusStar(cx,cy,starR);
   drawShooters();
