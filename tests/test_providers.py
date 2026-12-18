@@ -1,12 +1,14 @@
 import json
+import threading
 import unittest
 from datetime import datetime, timezone
 from decimal import Decimal
 
 from providers import (
     MANAGE_USAGE_URL, ProviderError, assemble_prompt, assign_active, choose_model, complete_model,
-    connection_view, guarded_estimate, parse_models, parse_sse, priced_models, proposal_draft,
-    remembered_model, resolve_active, route_targets, run_fanout, settle_usage,
+    connection_view, encode_sse, guarded_estimate, merge_provider_streams, parse_models, parse_sse,
+    priced_models, proposal_draft, remembered_model, reserve_calls, resolve_active, route_targets,
+    run_fanout, settle_usage, stream_model,
 )
 from spend import CapExceeded, gate_paid_call, static_xai_models, summarize
 
@@ -234,6 +236,223 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(errors[0]["provider"], "xai")
         self.assertEqual(errors[0]["error"].code, "rate_limit")
         self.assertIn("Nothing else was called", str(errors[0]["error"]))
+
+    def test_split_sse_streams_for_each_live_provider(self):
+        frame = encode_sse("delta", {"provider": "xai", "text": "a\nb"})
+        self.assertTrue(frame.startswith("event: delta\ndata: "))
+        self.assertTrue(frame.endswith("\n\n"))
+        self.assertEqual(frame.count("\n"), 3)
+        self.assertIn("\\n", frame)
+        self.assertNotIn("\nb", frame)
+
+        def drain(gen):
+            deltas = []
+            try:
+                while True:
+                    kind, text = next(gen)
+                    self.assertEqual(kind, "delta")
+                    deltas.append(text)
+            except StopIteration as stop:
+                return "".join(deltas), stop.value
+
+        seen = {}
+
+        def responses(url, headers, payload):
+            seen.update(url=url, payload=payload, accept=headers["Accept"])
+            raw = (
+                b'data: {"type":"response.output_text.delta","delta":"Hel'
+                b'lo"}\n\n'
+                b'data: {"type":"response.completed","response":{"usage":{"input_tokens":3,"output_tokens":2}}}\n\n'
+            )
+
+            def chunks():
+                try:
+                    yield raw[:18]
+                    yield raw[18:]
+                finally:
+                    seen["closed"] = seen.get("closed", 0) + 1
+
+            return 200, chunks()
+
+        text, (full, usage) = drain(stream_model(
+            "chatgpt", credential="SECRET-ACCESS", model="gpt-test", instructions="notes",
+            prompt="Hi", max_output=128, base_url="https://api.openai.com/v1", post=responses,
+        ))
+        self.assertEqual(text, "Hello")
+        self.assertEqual(full, "Hello")
+        self.assertEqual(usage["input_tokens"], 3)
+        self.assertTrue(usage["reported"])
+        self.assertEqual(seen["url"], "https://api.openai.com/v1/responses")
+        self.assertTrue(seen["payload"]["stream"])
+        self.assertFalse(seen["payload"]["store"])
+        self.assertNotIn("max_output_tokens", seen["payload"])
+        self.assertEqual(seen["accept"], "text/event-stream")
+        self.assertNotIn("SECRET-ACCESS", json.dumps(seen["payload"]))
+        self.assertEqual(seen["closed"], 1)
+        self.assertEqual(settle_usage("chatgpt", "gpt-test", usage, Decimal("3")), Decimal("0"))
+
+        def openai(url, headers, payload):
+            self.assertEqual(payload["max_output_tokens"], 16)
+            self.assertTrue(payload["stream"])
+            self.assertFalse(payload["store"])
+
+            def chunks():
+                yield b'data: {"type":"response.output_text.delta","delta":"Hi"}\n\n'
+
+            return 200, chunks()
+
+        partial = stream_model(
+            "openai", credential="SECRET-OPENAI", model="gpt-5.4", instructions="sys",
+            prompt="Hi", max_output=16, base_url="https://api.openai.com/v1", post=openai,
+        )
+        self.assertEqual(next(partial), ("delta", "Hi"))
+        with self.assertRaises(ProviderError) as incomplete:
+            next(partial)
+        self.assertEqual(incomplete.exception.code, "incomplete")
+        partial.close()
+
+        def denied(url, headers, payload):
+            return 401, iter([b'{"error":{"message":"bad","code":"invalid_api_key"}}'])
+
+        blocked = stream_model(
+            "openai", credential="SECRET-OPENAI", model="gpt-5.4", instructions="sys",
+            prompt="Hi", max_output=16, base_url="https://api.openai.com/v1", post=denied,
+        )
+        with self.assertRaises(ProviderError) as rejected:
+            next(blocked)
+        self.assertEqual(rejected.exception.status, 401)
+        self.assertIn("not shown", str(rejected.exception))
+
+        def xai(url, headers, payload):
+            self.assertEqual(url, "https://api.x.ai/v1/chat/completions")
+            self.assertTrue(payload["stream"])
+            self.assertEqual(payload["max_tokens"], 32)
+            self.assertEqual(payload["stream_options"], {"include_usage": True})
+            self.assertNotIn("max_output_tokens", payload)
+
+            def chunks():
+                yield b'da'
+                yield b'ta: {"choices":[{"delta":{"content":"Yo"}}]}\n\n'
+                yield b'data: {"choices":[{"delta":{"content":"!"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":1}}\n\n'
+                yield b'data: [DONE]\n\n'
+
+            return 200, chunks()
+
+        text, (full, usage) = drain(stream_model(
+            "xai", credential="SECRET-XAI", model="grok-4.7", instructions="sys",
+            prompt="Hi", max_output=32, base_url="https://api.x.ai/v1", post=xai,
+        ))
+        self.assertEqual(text, "Yo!")
+        self.assertEqual(usage["output_tokens"], 1)
+        self.assertTrue(usage["reported"])
+
+    def test_parallel_streams_partial_failure_and_spend_cap(self):
+        estimates = {"chatgpt": Decimal("0"), "xai": Decimal("0.40"), "openai": Decimal("0.70")}
+        admitted, blocked = reserve_calls(
+            ["chatgpt", "xai", "openai"], spent=Decimal("0.50"), cap=Decimal("1.00"), estimates=estimates,
+        )
+        self.assertEqual([item["provider"] for item in admitted], ["chatgpt", "xai"])
+        self.assertEqual(blocked[0]["provider"], "openai")
+        self.assertIsInstance(blocked[0]["error"], CapExceeded)
+        self.assertIn("No API call was made", str(blocked[0]["error"]))
+        capped, paid_blocked = reserve_calls(
+            ["xai", "openai", "chatgpt"], spent=Decimal("1.00"), cap=Decimal("1.00"),
+            estimates={"xai": Decimal("0.01"), "openai": Decimal("0.01"), "chatgpt": Decimal("0")},
+        )
+        self.assertEqual([item["provider"] for item in capped], ["chatgpt"])
+        self.assertEqual({item["provider"] for item in paid_blocked}, {"xai", "openai"})
+
+        gate = threading.Event()
+        lock = threading.Lock()
+        arrived = []
+        opened = []
+
+        def factory_for(name, fail=False):
+            def factory():
+                opened.append(name)
+
+                def gen():
+                    with lock:
+                        arrived.append(name)
+                        if len(arrived) >= 2:
+                            gate.set()
+                    if not gate.wait(2):
+                        raise ProviderError("streams did not run together", 500, "incomplete")
+                    yield ("delta", name)
+                    if fail:
+                        raise ProviderError(
+                            "The provider rate-limited this request. Nothing else was called.", 429, "rate_limit",
+                        )
+                    return name, {"input_tokens": 2, "output_tokens": 1, "reported": True}
+
+                return gen()
+
+            return factory
+
+        events = list(merge_provider_streams([
+            ("chatgpt", factory_for("chatgpt")),
+            ("xai", factory_for("xai", fail=True)),
+        ]))
+        self.assertNotIn("openai", opened)
+        self.assertEqual(sorted(arrived), ["chatgpt", "xai"])
+        self.assertTrue(any(event["event"] == "delta" and event["text"] == "chatgpt" for event in events))
+        self.assertTrue(any(event["event"] == "delta" and event["provider"] == "xai" for event in events))
+        done = [event for event in events if event["event"] == "done" and event["provider"] == "chatgpt"]
+        self.assertEqual(done[0]["result"][0], "chatgpt")
+        failed = [event for event in events if event["event"] == "error" and event["provider"] == "xai"]
+        self.assertEqual(failed[0]["code"], "rate_limit")
+        self.assertIn("Nothing else was called", failed[0]["detail"])
+        self.assertFalse(any(event.get("detail") == "streams did not run together" for event in events))
+
+        cancel = threading.Event()
+
+        def slow():
+            def gen():
+                yield ("delta", "A")
+                if not cancel.wait(2):
+                    yield ("delta", "B")
+                    return "AB", {"input_tokens": 0, "output_tokens": 0, "reported": False}
+                raise ProviderError("Stopped.", 499, "cancelled")
+
+            return gen()
+
+        def quick():
+            def gen():
+                yield ("delta", "ok")
+                cancel.set()
+                return "ok", {"input_tokens": 1, "output_tokens": 1, "reported": True}
+
+            return gen()
+
+        cancelled = list(merge_provider_streams([("xai", slow), ("chatgpt", quick)], cancel=cancel))
+        texts = [event.get("text") for event in cancelled if event["event"] == "delta"]
+        self.assertIn("ok", texts)
+        self.assertNotIn("B", texts)
+        self.assertTrue(any(
+            event["event"] == "done" and event["provider"] == "chatgpt" and event["result"][0] == "ok"
+            for event in cancelled
+        ))
+        self.assertTrue(any(
+            event["event"] == "error" and event["provider"] == "xai" and event["code"] == "cancelled"
+            for event in cancelled
+        ))
+
+        preset = threading.Event()
+        preset.set()
+        ran = []
+
+        def untouched():
+            def gen():
+                ran.append("ran")
+                yield ("delta", "nope")
+                return "nope", {"input_tokens": 0, "output_tokens": 0, "reported": False}
+
+            return gen()
+
+        skipped = list(merge_provider_streams([("openai", untouched)], cancel=preset))
+        self.assertEqual(ran, [])
+        self.assertEqual(skipped[0]["code"], "cancelled")
+        self.assertNotIn("nope", [event.get("text") for event in skipped])
 
 
 def token_cost(usage):

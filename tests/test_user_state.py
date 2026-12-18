@@ -330,6 +330,8 @@ class EncryptedUserStoreTests(unittest.TestCase):
         self.assertIsNone(saved["pending"])
         self.assertEqual(saved["account"]["access_token"], "SECRET-ACCESS")
         self.assertEqual(saved["account"]["refresh_token"], "SECRET-REFRESH")
+        self.assertFalse(saved["account"]["plan_usage_enabled"])
+        self.assertEqual(saved["active_provider"], "mcp")
         self.assertEqual(self.world.locks, {})
 
     def test_dead_refresh_clear_survives_oauth_error(self):

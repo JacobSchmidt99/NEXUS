@@ -11,6 +11,25 @@ const ids={};for(const m of html.matchAll(/id="([^"]+)"/g)){assert(!ids[m[1]],'d
 for(const m of js.matchAll(/\$\('([^']+)'\)/g))assert(ids[m[1]],'missing ID '+m[1]);
 const nav=[];
 const project='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',now='2026-12-16T04:50:00Z', tasks=[],notes=[],proposals=[],calls=[],turns=[];
+let stopShown=false;
+function sseFrame(event,data){return 'event: '+event+'\ndata: '+JSON.stringify(data)+'\n\n'}
+function streamResponse(data){
+  const frames=[];
+  if(data.target==='all'){
+    const fan='11111111-1111-1111-1111-111111111111';
+    const task={id:'abababab-abab-abab-abab-abababababab',status:'queued',objective:data.prompt,title:data.prompt.slice(0,116),assignee:'Claude',created_at:now,submissions:[]};
+    const chatTurn={id:'dddddddd-dddd-dddd-dddd-dddddddddddd',prompt:data.prompt,response:'gpt reply',provider:'chatgpt',model:'gpt-test',usage:{input_tokens:3,output_tokens:2,estimated_usd:'0',billing:'chatgpt_plan',fanout:fan,task_id:task.id},created_at:now};
+    const grokTurn={id:'ffffffff-ffff-ffff-ffff-ffffffffffff',prompt:data.prompt,response:'grok reply',provider:'xai',model:'grok-4.7',usage:{input_tokens:4,output_tokens:2,estimated_usd:'0.0100',billing:'byok',fanout:fan,task_id:task.id},created_at:now};
+    turns.splice(0,turns.length,chatTurn,grokTurn);tasks.push(task);
+    frames.push(sseFrame('ready',{providers:[{provider:'chatgpt',model:'gpt-test'},{provider:'xai',model:'grok-4.7'}],fanout:fan,task}),sseFrame('delta',{provider:'chatgpt',text:'gpt '}),sseFrame('delta',{provider:'xai',text:'grok '}),sseFrame('delta',{provider:'chatgpt',text:'reply'}),sseFrame('error',{provider:'openai',detail:'Daily API spend cap reached.',status:402}),sseFrame('done',{provider:'chatgpt',turn:chatTurn}),sseFrame('done',{provider:'xai',turn:grokTurn}),sseFrame('end',{errors:[{provider:'openai',detail:'Daily API spend cap reached.'}]}));
+  }else{
+    const turn={id:'dddddddd-dddd-dddd-dddd-dddddddddddd',prompt:data.prompt,response:'model reply',provider:data.target||'chatgpt',model:'gpt-test',usage:{input_tokens:3,output_tokens:2,estimated_usd:'0',billing:'chatgpt_plan'},created_at:now};
+    turns.splice(0,turns.length,turn);
+    frames.push(sseFrame('ready',{providers:[{provider:turn.provider,model:'gpt-test'}],fanout:null,task:null}),sseFrame('delta',{provider:turn.provider,text:'model '}),sseFrame('delta',{provider:turn.provider,text:'reply'}),sseFrame('done',{provider:turn.provider,turn}),sseFrame('end',{errors:[]}));
+  }
+  let index=0;
+  return {ok:true,status:200,headers:{get(name){return String(name).toLowerCase()==='content-type'?'text/event-stream':null}},body:{getReader(){return {async read(){if(index>=frames.length)return {done:true,value:undefined};return {done:false,value:frames[index++]}}}}}};
+}
 let providerState={active:{provider:'mcp',model:null},available:['mcp'],ready:true,disconnected:true,official_issuer:true,authorize_host:'auth.openai.com',manage_usage_url:'https://chatgpt.com/#settings',chatgpt:{registered:false,connected:false,email:null,plan_usage_enabled:false,sharing:false,models:[]},byok:{xai:{configured:false},openai:{configured:false}},models:{chatgpt:[],xai:[{slug:'grok-4.7',display_name:'grok-4.7'}],openai:[]},models_error:{chatgpt:null,xai:null,openai:null},usage:{daily_usd:'0',monthly_usd:'0',daily_cap_usd:'1.00',daily_input_tokens:0,daily_output_tokens:0,monthly_input_tokens:0,monthly_output_tokens:0,plan_daily_input_tokens:0,plan_daily_output_tokens:0},max_output_tokens:1024,revocation_confirmed:true};
 const fetch=async (url,opts={})=>{const method=opts.method||'GET',data=opts.body?JSON.parse(opts.body):null;calls.push({url,method,data,headers:opts.headers||{}});let out;
  if(url==='/auth/me')out={id:'user',email:'owner@example.com',csrf_token:'csrf-test'};
@@ -27,6 +46,7 @@ const fetch=async (url,opts={})=>{const method=opts.method||'GET',data=opts.body
  else if(url.endsWith('/handoffs'))out=[];
  else if(url.endsWith('/proposals'))out=proposals;
  else if(url.endsWith('/propose')){proposals.push({id:'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee',status:'pending',source:'NEXUS chat',body:'model reply',created_at:now});out=proposals.at(-1)}
+ else if(url.endsWith('/chat/stream')&&method==='POST'){if(ids['stop-stream'].hidden===false&&ids['task-create'].hidden===true)stopShown=true;return streamResponse(data)}
  else if(url.endsWith('/chat')&&method==='POST'&&data.target==='all'){
   const fan='11111111-1111-1111-1111-111111111111';
   const task={id:'abababab-abab-abab-abab-abababababab',status:'queued',objective:data.prompt,title:data.prompt.slice(0,116),assignee:'Claude',created_at:now,submissions:[]};
@@ -44,18 +64,24 @@ const fetch=async (url,opts={})=>{const method=opts.method||'GET',data=opts.body
  else throw Error('unexpected route '+url);
  return {ok:true,json:async()=>JSON.parse(JSON.stringify(out))};
 };
-const ctx={document:{getElementById:id=>ids[id],createElement:tag=>new Element(tag),querySelectorAll:()=>nav,querySelector:()=>null,addEventListener(){},hidden:false},fetch,navigator:{clipboard:{writeText:async()=>{}}},window:{confirm:()=>true},localStorage:{getItem:()=>null,setItem(){}},location:{search:'',pathname:'/',assign(url){this.assigned=url}},history:{replaceState(){}},URL,URLSearchParams,matchMedia:()=>({matches:false,addEventListener(){}}),ResizeObserver:class{observe(){}},requestAnimationFrame:()=>1,cancelAnimationFrame(){},setInterval(){},devicePixelRatio:1,console};
+const ctx={document:{getElementById:id=>ids[id],createElement:tag=>new Element(tag),querySelectorAll:()=>nav,querySelector:()=>null,addEventListener(){},hidden:false},fetch,navigator:{clipboard:{writeText:async()=>{}}},window:{confirm:()=>true},localStorage:{getItem:()=>null,setItem(){}},location:{search:'',pathname:'/',assign(url){this.assigned=url}},history:{replaceState(){}},URL,URLSearchParams,AbortController,TextDecoder,matchMedia:()=>({matches:false,addEventListener(){}}),ResizeObserver:class{observe(){}},requestAnimationFrame:()=>1,cancelAnimationFrame(){},setInterval(){},devicePixelRatio:1,console};
 vm.createContext(ctx);vm.runInContext(js,ctx);
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 function find(root,text){if(root.textContent===text)return root;for(const child of root.children){const f=find(child,text);if(f)return f}}
-function boot(fetchImpl){
+function boot(fetchImpl,search=''){
  const local={};for(const m of html.matchAll(/id="([^"]+)"/g))local[m[1]]=new Element();
- const context={document:{getElementById:id=>local[id],createElement:tag=>new Element(tag),querySelectorAll:()=>[],querySelector:()=>null,addEventListener(){},hidden:false},fetch:fetchImpl,navigator:{clipboard:{writeText:async()=>{}}},window:{confirm:()=>true},localStorage:{getItem:()=>null,setItem(){}},matchMedia:()=>({matches:false,addEventListener(){}}),ResizeObserver:class{observe(){}},requestAnimationFrame:()=>1,cancelAnimationFrame(){},setInterval(){},devicePixelRatio:1,console};
+ const context={document:{getElementById:id=>local[id],createElement:tag=>new Element(tag),querySelectorAll:()=>[],querySelector:()=>null,addEventListener(){},hidden:false},fetch:fetchImpl,navigator:{clipboard:{writeText:async()=>{}}},window:{confirm:()=>true},localStorage:{getItem:()=>null,setItem(){}},location:{search:search||'',pathname:'/',assign(){}},history:{replaceState(){}},URL,URLSearchParams,AbortController,TextDecoder,matchMedia:()=>({matches:false,addEventListener(){}}),ResizeObserver:class{observe(){}},requestAnimationFrame:()=>1,cancelAnimationFrame(){},setInterval(){},devicePixelRatio:1,console};
  vm.createContext(context);vm.runInContext(js,context);
  return {ids:local,flush:()=>new Promise(resolve=>setImmediate(resolve))};
 }
 (async()=>{
  await flush();assert.strictEqual(ids.begin.disabled,false);
+ assert.equal(ids['stop-stream'].hidden,true);
+ const connections=html.slice(html.indexOf('>AI connections<'),html.indexOf('Sign in with ChatGPT'));
+ assert(connections.includes('id="active-provider"'),'Active provider belongs in AI connections');
+ const keys=html.slice(html.indexOf('API keys (optional)'),html.indexOf('>Appearance<'));
+ assert(!keys.includes('active-provider'),'Active provider is not buried in API keys');
+ assert(html.includes('id="stop-stream"'));
  assert.equal(ids['llm-target'].value,'mcp');
  assert.equal(ids['active-provider'].value,'mcp');
  ids.begin.onclick();await flush();
@@ -92,7 +118,8 @@ function boot(fetchImpl){
  ctx.applyProviderStatus(providerState);
  assert.equal(ids['chatgpt-plan-badge'].hidden,false);assert(ids['chatgpt-status'].textContent.includes('owner@example.com'));assert(ids['composer-mode'].textContent.includes('ChatGPT plan'));
  ids['include-memory'].checked=true;ids['task-objective'].value='Hello model';await ids['task-form'].onsubmit({preventDefault(){}});await flush();
- assert(calls.some(x=>x.url.endsWith('/chat')&&x.method==='POST'&&x.data.include_notes===true&&x.data.prompt==='Hello model'&&x.data.target==='chatgpt'));
+ assert(calls.some(x=>x.url.endsWith('/chat/stream')&&x.method==='POST'&&x.data.include_notes===true&&x.data.prompt==='Hello model'&&x.data.target==='chatgpt'&&x.headers.Accept==='text/event-stream'&&x.headers['X-CSRF-Token']==='csrf-test'));
+ assert.equal(stopShown,true,'Stop is available while a reply is streaming');
  assert.equal(ids['llm-target'].value,'chatgpt');
  assert.equal(ids['active-provider'].value,'chatgpt');
  assert.equal(tasks.length,1,'A connected prompt must not also queue an MCP task');
@@ -114,7 +141,7 @@ function boot(fetchImpl){
  await ids['task-form'].onsubmit({preventDefault(){}});
  await flush();
  assert.equal(taskPosts(),beforeFanout,'All LLMs must queue Claude on the server, not with a second task post');
- const chatPosts=calls.filter(x=>x.url.endsWith('/chat')&&x.method==='POST');
+ const chatPosts=calls.filter(x=>x.url.endsWith('/chat/stream')&&x.method==='POST');
  const fanout=chatPosts[chatPosts.length-1];
  assert.equal(fanout.data.target,'all');
  assert.equal(fanout.data.prompt,'Ask everyone');
@@ -134,6 +161,20 @@ function boot(fetchImpl){
  assert.equal(queuedCard.hidden,false);
  assert.equal(queuedCard.children.some(node=>node.className==='task-user'),false);
  assert(find(queuedCard,'Claude can retrieve this assignment in its own desktop app.'));
+ ctx.beginLiveCards('Live hello',[{provider:'chatgpt',model:'gpt-test'}]);
+ ctx.appendLiveDelta('chatgpt','Hi');
+ assert(find(ids['chat-log'],'Hi'));
+ function findClass(root,cls){if(String(root.className||'').split(/\s+/).includes(cls))return root;for(const child of root.children||[]){const found=findClass(child,cls);if(found)return found}}
+ const cursor=findClass(ids['chat-log'],'stream-cursor');
+ assert(cursor,'live replies show a cursor');
+ assert.equal(cursor.hidden,false);
+ const parsed=ctx.parseSseBlock('event: delta\ndata: {"provider":"chatgpt","text":"Hi"}\n');
+ assert.equal(parsed.event,'delta');
+ assert.equal(parsed.data.text,'Hi');
+ let aborted=false;
+ ctx.bindStream({abort(){aborted=true}});
+ ids['stop-stream'].onclick();
+ assert.strictEqual(aborted,true);
  ids['active-provider'].value='xai';
  await ids['active-provider'].onchange();
  await flush();
@@ -146,7 +187,28 @@ function boot(fetchImpl){
  assert.equal(ids['active-provider'].value,'chatgpt');
  assert.equal(ids['llm-target'].value,'chatgpt');
  assert(ids['composer-mode'].textContent.includes('ChatGPT plan'));
- console.log('Mock DOM: new chat, history selection, MCP task queue, result review, memory approval, settings navigation, ChatGPT sign-in, live reply, single-LLM selection, All-LLMs fan-out, and honest usage display passed.');
+ console.log('Mock DOM: new chat, history selection, MCP task queue, result review, memory approval, settings navigation, ChatGPT sign-in, live reply, single-LLM selection, All-LLMs fan-out, streaming cursor, and honest usage display passed.');
+ const grantedCalls=[];
+ let granted={active:{provider:'mcp',model:null},available:['chatgpt','mcp'],ready:true,disconnected:true,official_issuer:true,authorize_host:'auth.openai.com',manage_usage_url:'https://chatgpt.com/#settings',chatgpt:{registered:true,connected:true,email:'owner@example.com',plan_usage_enabled:true,sharing:true,models:[{slug:'gpt-test',display_name:'GPT'}]},byok:{xai:{configured:false},openai:{configured:false}},models:{chatgpt:[{slug:'gpt-test',display_name:'GPT'}],xai:[{slug:'grok-4.7',display_name:'grok-4.7'}],openai:[]},models_error:{chatgpt:null,xai:null,openai:null},usage:{daily_usd:'0',monthly_usd:'0',daily_cap_usd:'1.00',daily_input_tokens:0,daily_output_tokens:0,monthly_input_tokens:0,monthly_output_tokens:0,plan_daily_input_tokens:0,plan_daily_output_tokens:0},max_output_tokens:1024};
+ const connected=boot(async (url,opts={})=>{
+  const method=opts.method||'GET',data=opts.body?JSON.parse(opts.body):null;
+  grantedCalls.push({url,method,data});
+  const json=body=>({ok:true,json:async()=>JSON.parse(JSON.stringify(body))});
+  if(url==='/auth/me')return json({id:'user',email:'owner@example.com',csrf_token:'csrf-test'});
+  if(url==='/api/health')return json({status:'ok'});
+  if(url==='/api/providers/active'){granted={...granted,active:{provider:data.provider,model:data.model},ready:true,disconnected:false};return json(granted)}
+  if(url==='/api/providers'||url.startsWith('/api/providers?'))return json(granted);
+  if(url==='/api/projects')return json([]);
+  if(url.endsWith('/history'))return json({notes:[],sessions:[]});
+  if(url.endsWith('/handoffs')||url.endsWith('/proposals')||url.endsWith('/tasks')||url.endsWith('/chat'))return json([]);
+  throw Error('unexpected connected route '+url);
+ },'?chatgpt=connected');
+ await connected.flush();await connected.flush();
+ assert(grantedCalls.some(x=>x.url==='/api/providers/active'&&x.data.provider==='chatgpt'),'a granted plan selects ChatGPT');
+ assert.equal(connected.ids['active-provider'].value,'chatgpt');
+ assert.equal(connected.ids['llm-target'].value,'chatgpt');
+ assert(connected.ids.notice.textContent.includes('Signed in with ChatGPT'));
+ console.log('Mock DOM: ChatGPT plan grant selects the provider passed.');
  const signedOut=boot(async url=>{
   if(url==='/auth/me')return {ok:false,status:401,json:async()=>({detail:'Sign in required.'})};
   throw Error('unexpected signed-out route '+url);

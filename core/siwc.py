@@ -530,6 +530,7 @@ def complete_login(store, query, *, endpoints, redirect_uri, resource, jwks, now
             data["pending"] = None
             save()
             raise
+        _select_chatgpt_after_grant(data)
         save()
         account = data["account"]
         return {"plan_usage_enabled": account["plan_usage_enabled"], "email": account["email"]}
@@ -579,6 +580,18 @@ def usable_access_token(store, *, endpoints, resource, jwks, now, post=post_form
     if account.get("access_token") and token_is_fresh(account, now):
         return account["access_token"]
     return refresh_login(store, endpoints=endpoints, resource=resource, jwks=jwks, now=now, post=post)
+
+
+def _select_chatgpt_after_grant(data):
+    """After ChatGPT plan usage is granted, select it so the next send can run."""
+    account = data.get("account") or {}
+    if not account.get("plan_usage_enabled"):
+        return
+    remembered = data.get("provider_models") if isinstance(data.get("provider_models"), dict) else {}
+    current = data.get("active_model") if data.get("active_provider") == "chatgpt" else None
+    chosen = current if isinstance(current, str) and current else remembered.get("chatgpt")
+    data["active_provider"] = "chatgpt"
+    data["active_model"] = chosen if isinstance(chosen, str) and chosen else None
 
 
 def _clear_secrets(data):

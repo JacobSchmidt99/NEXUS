@@ -27,7 +27,7 @@ Remote MCP clients use a per-user bearer token created in Settings. Only its SHA
 2. Settings → **Continue with ChatGPT**. The core starts the loopback OAuth flow (PKCE, `state`, `nonce`) and the browser goes to OpenAI. Tokens never come back to the page.
 3. Approve access for NEXUS, including ChatGPT plan usage if you want model calls on your plan. The connection is stored encrypted for that NEXUS account.
 4. A green **Using ChatGPT plan** badge means plan usage is on and that provider is selected. **Manage usage** opens ChatGPT settings: https://chatgpt.com/#settings
-5. Pick a model from the connected profile and send a prompt. Approved memory notes are included only when **Include approved memory** is checked. The reply is stored locally. **Propose memory note** creates a suggestion; it is not memory until you approve it.
+5. Pick a model from the connected profile and send a prompt. The reply streams token by token into the chat. **All LLMs** streams each ready provider into its own card at the same time and still queues Claude. Approved memory notes are included only when **Include approved memory** is checked. The finished reply is stored locally. **Propose memory note** creates a suggestion; it is not memory until you approve it. A granted ChatGPT plan is selected automatically, so the next message can go out without another Settings step.
 6. Disconnect revokes the refresh token when OpenAI is reachable, then deletes the encrypted access and refresh tokens for that account.
 
 If plan usage was not granted, NEXUS keeps the sign-in but will not call the model with that account. Choose **Enable plan usage** or select a saved API key. NEXUS does not switch to an API key on its own. A plan limit tells you to use Manage usage and does not send the prompt to a key.
@@ -42,7 +42,7 @@ Settings can store an xAI key and an OpenAI key for the signed-in account. The d
 
 The cap defaults to **$1.00 per day** of estimated BYOK spend (`NEXUS_BYOK_DAILY_USD_CAP`). Each paid request also stops at `NEXUS_MAX_OUTPUT_TOKENS` (default 1024, maximum 8192). NEXUS estimates the worst case from the prompt and that output limit and, if today's total plus that estimate would pass the cap, it does not call the API. The cap is counted per account. ChatGPT plan calls are recorded as $0 extra and do not consume the cap. The hub shows today's and this month's estimated API spend against the cap. Estimates use short-context list rates; they are not the provider's invoice.
 
-Set the active provider in Settings. With none selected, the composer keeps the Claude MCP queue and does not call a model.
+The active provider sits in Settings under **AI connections**, and the same choice is the **Send to** control in the composer. With none selected, the composer keeps the Claude MCP queue and does not call a model. Live replies use a streaming route; nginx turns proxy buffering off for that route so tokens reach the browser as they arrive. The original JSON chat route remains for older callers.
 
 ## Troubleshooting
 - `docker compose ps` shows service status. `docker compose logs --tail=100 core db ui` shows logs. Core runs without access logs so authorization codes are not written there. Refresh the dashboard if it loads before core is ready.

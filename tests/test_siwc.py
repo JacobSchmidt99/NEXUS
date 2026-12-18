@@ -169,7 +169,53 @@ class SiwcTests(unittest.TestCase):
         self.assertIsNone(saved["pending"])
         self.assertEqual(saved["account"]["email"], "owner@example.com")
         self.assertTrue(saved["account"]["sharing"])
+        self.assertEqual(saved["active_provider"], "chatgpt")
+        self.assertIsNone(saved["active_model"])
         self.assertNotIn("SECRET-ACCESS", json.dumps(self._view(saved)))
+
+    def test_plan_grant_selects_chatgpt_and_keeps_saved_models(self):
+        with self.store.exclusive() as (data, save):
+            data["active_provider"] = "xai"
+            data["active_model"] = "grok-4.7"
+            data["provider_models"] = {"xai": "grok-4.7", "chatgpt": "gpt-saved"}
+            save()
+        begin_login(self.store, endpoints=ENDS, redirect_uri=CANONICAL_REDIRECT, resource=DEFAULT_RESOURCE, agent_name="NEXUS", purpose="signin", now=1_000)
+        pending = self.store.read()["pending"]
+
+        def post(url, fields):
+            return 200, self._exchange(pending["nonce"], scope="openid profile email offline_access resource.invoke " + PLAN_SCOPE)
+
+        complete_login(
+            self.store, {"code": "auth-code", "state": pending["state"], "client_id": ISSUED},
+            endpoints=ENDS, redirect_uri=CANONICAL_REDIRECT, resource=DEFAULT_RESOURCE,
+            jwks=self.jwks, now=1_100, post=post,
+        )
+        saved = self.store.read()
+        self.assertTrue(saved["account"]["plan_usage_enabled"])
+        self.assertEqual(saved["active_provider"], "chatgpt")
+        self.assertEqual(saved["active_model"], "gpt-saved")
+        self.assertEqual(saved["provider_models"]["xai"], "grok-4.7")
+
+    def test_signin_without_plan_usage_leaves_the_selected_provider(self):
+        with self.store.exclusive() as (data, save):
+            data["active_provider"] = "xai"
+            data["active_model"] = "grok-4.7"
+            save()
+        begin_login(self.store, endpoints=ENDS, redirect_uri=CANONICAL_REDIRECT, resource=DEFAULT_RESOURCE, agent_name="NEXUS", purpose="signin", now=1_000)
+        pending = self.store.read()["pending"]
+
+        def post(url, fields):
+            return 200, self._exchange(pending["nonce"], scope="openid profile email")
+
+        complete_login(
+            self.store, {"code": "auth-code", "state": pending["state"], "client_id": ISSUED},
+            endpoints=ENDS, redirect_uri=CANONICAL_REDIRECT, resource=DEFAULT_RESOURCE,
+            jwks=self.jwks, now=1_100, post=post,
+        )
+        saved = self.store.read()
+        self.assertFalse(saved["account"]["plan_usage_enabled"])
+        self.assertEqual(saved["active_provider"], "xai")
+        self.assertEqual(saved["active_model"], "grok-4.7")
 
     def test_rejected_callback_does_not_exchange_or_store_dynamic_client(self):
         calls = []
