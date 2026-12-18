@@ -39,6 +39,9 @@ ENV_KEYS = {
 CALLBACK_PATH = "/api/auth/chatgpt/callback"
 CANONICAL_REDIRECT = "http://127.0.0.1:3000" + CALLBACK_PATH
 PENDING_TTL = 15 * 60
+# Docker Desktop and WSL2 clocks can lead the container by a few seconds.
+# Signature, issuer, audience, and nonce checks stay exact.
+ID_TOKEN_LEEWAY = 60
 REFRESH_DEAD = {
     "invalid_grant", "invalid_refresh_token", "token_expired",
     "refresh_token_expired", "refresh_token_invalidated", "refresh_token_reused",
@@ -369,6 +372,7 @@ def verify_id_token(token, *, issuer, audience, jwks, nonce=None):
     try:
         claims = jwt.decode(
             token, key, algorithms=["RS256"], audience=audience, issuer=issuer,
+            leeway=ID_TOKEN_LEEWAY,
             options={"require": ["exp", "iat", "sub", "iss", "aud"]},
         )
     except jwt.InvalidTokenError as exc:

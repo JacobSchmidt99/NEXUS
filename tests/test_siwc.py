@@ -14,10 +14,10 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 
 from providers import connection_view
 from siwc import (
-    CANONICAL_REDIRECT, DEFAULT_RESOURCE, DYNAMIC_CLIENT, OAuthError, PLAN_SCOPE, StateStore,
+    CANONICAL_REDIRECT, DEFAULT_RESOURCE, DYNAMIC_CLIENT, ID_TOKEN_LEEWAY, OAuthError, PLAN_SCOPE, StateStore,
     authorize_query, authorize_url, begin_login, complete_login, disconnect_login, new_secret,
     pkce_pair, plan_flags, plan_from_token_response, redirect_from, refresh_login, resolve_endpoints,
-    usable_access_token, validate_redirect, valid_host_id,
+    usable_access_token, validate_redirect, valid_host_id, verify_id_token,
 )
 from spend import summarize
 
@@ -227,6 +227,74 @@ class SiwcTests(unittest.TestCase):
         attempt(lambda nonce: self._exchange("wrong-nonce"))
         attempt(lambda nonce: {**self._exchange(nonce), "id_token": identity(self.other, nonce)})
         attempt(lambda nonce: {**self._exchange(nonce), "id_token": identity(self.key, nonce, client_id="oaiapp_other01")})
+
+    def test_id_token_leeway_covers_minor_clock_skew_only(self):
+        self.assertEqual(ID_TOKEN_LEEWAY, 60)
+        now = int(time.time())
+        nonce = "nonce-skew"
+        within = ID_TOKEN_LEEWAY - 5
+        beyond = ID_TOKEN_LEEWAY + 30
+
+        def token(**claims):
+            body = {
+                "iss": "https://auth.openai.com", "aud": ISSUED, "sub": "user-1", "nonce": nonce,
+                "email": "owner@example.com", "iat": now, "exp": now + 3600,
+            }
+            body.update(claims)
+            return sign(self.key, body)
+
+        early = verify_id_token(
+            token(iat=now + within),
+            issuer=ENDS["issuer"], audience=ISSUED, jwks=self.jwks, nonce=nonce,
+        )
+        self.assertEqual(early["email"], "owner@example.com")
+        just_expired = verify_id_token(
+            token(iat=now - 3600, exp=now - within),
+            issuer=ENDS["issuer"], audience=ISSUED, jwks=self.jwks, nonce=nonce,
+        )
+        self.assertEqual(just_expired["sub"], "user-1")
+        early_nbf = verify_id_token(
+            token(nbf=now + within),
+            issuer=ENDS["issuer"], audience=ISSUED, jwks=self.jwks, nonce=nonce,
+        )
+        self.assertEqual(early_nbf["aud"], ISSUED)
+
+        with self.assertRaises(OAuthError) as future:
+            verify_id_token(
+                token(iat=now + beyond),
+                issuer=ENDS["issuer"], audience=ISSUED, jwks=self.jwks, nonce=nonce,
+            )
+        self.assertEqual(future.exception.code, "identity")
+        with self.assertRaises(OAuthError) as stale:
+            verify_id_token(
+                token(iat=now - 7200, exp=now - beyond),
+                issuer=ENDS["issuer"], audience=ISSUED, jwks=self.jwks, nonce=nonce,
+            )
+        self.assertEqual(stale.exception.code, "identity")
+        with self.assertRaises(OAuthError) as early_not_before:
+            verify_id_token(
+                token(nbf=now + beyond),
+                issuer=ENDS["issuer"], audience=ISSUED, jwks=self.jwks, nonce=nonce,
+            )
+        self.assertEqual(early_not_before.exception.code, "identity")
+        with self.assertRaises(OAuthError):
+            verify_id_token(
+                token(aud="oaiapp_other01"),
+                issuer=ENDS["issuer"], audience=ISSUED, jwks=self.jwks, nonce=nonce,
+            )
+        with self.assertRaises(OAuthError):
+            verify_id_token(
+                token(iss="https://evil.example"),
+                issuer=ENDS["issuer"], audience=ISSUED, jwks=self.jwks, nonce=nonce,
+            )
+        forged = sign(self.other, {
+            "iss": "https://auth.openai.com", "aud": ISSUED, "sub": "user-1", "nonce": nonce,
+            "iat": now, "exp": now + 3600,
+        })
+        with self.assertRaises(OAuthError):
+            verify_id_token(forged, issuer=ENDS["issuer"], audience=ISSUED, jwks=self.jwks, nonce=nonce)
+        with self.assertRaises(OAuthError):
+            verify_id_token(token(), issuer=ENDS["issuer"], audience=ISSUED, jwks=self.jwks, nonce="other-nonce")
 
     def test_refresh_rotates_and_disconnect_keeps_registration(self):
         self._sign_in()
