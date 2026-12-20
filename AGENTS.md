@@ -31,3 +31,12 @@ PYTHONPATH=core python -m unittest discover -s tests -v
 node --check ui/app.js
 node tests/test_ui_mock.js
 ```
+
+## Lean Execution & Low-Usage Rules
+Keep every Grok Build or coding-agent run on NEXUS fast, minimal-diff, and low-usage without dropping quality or any rule above.
+
+1. **Minimal diffs & focused PRs.** Touch only files required for the goal. Skip speculative refactors, formatting churn, and new dependencies unless the request needs them.
+2. **Targeted reads.** Inspect only relevant files and line ranges. Skip full-repo scans and dumping large logs.
+3. **Script-first & pattern reuse.** Reuse existing utilities and patterns. Use a small script for repetitive deterministic checks.
+4. **Verify before finishing.** Run the narrowest relevant build, typecheck, lint, or test command and fix issues at the root cause. Still run the full suites in Tests when finishing a change.
+5. **Crisp reporting.** Report only files changed, the exact verification command and result, and any real blocker.
