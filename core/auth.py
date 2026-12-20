@@ -219,9 +219,19 @@ def delete_session(request):
         conn.execute('DELETE FROM sessions WHERE token_hash = %s', (digest(raw),))
 
 
+def loopback_port():
+    raw = (os.environ.get('NEXUS_PORT') or '3000').strip()
+    if raw.isdigit():
+        value = int(raw)
+        if 1 <= value <= 65535:
+            return str(value)
+    return '3000'
+
+
 def browser_trust():
-    hosts = {'localhost:3000', '127.0.0.1:3000'}
-    origins = {'http://localhost:3000', 'http://127.0.0.1:3000'}
+    port = loopback_port()
+    hosts = {f'localhost:{port}', f'127.0.0.1:{port}'}
+    origins = {f'http://localhost:{port}', f'http://127.0.0.1:{port}'}
     public = os.environ.get('NEXUS_PUBLIC_ORIGIN', '').strip().rstrip('/')
     if public:
         parsed = urlparse(public)

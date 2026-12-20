@@ -814,7 +814,8 @@ def chatgpt_callback(request: Request, code: str | None = None, state: str | Non
         flag = exc.code if exc.code in {"denied", "state", "incomplete", "exchange", "identity"} else "exchange"
     except Exception:
         flag = "exchange"
-    return RedirectResponse("http://127.0.0.1:3000/?chatgpt=" + flag, status_code=303, headers=NO_STORE)
+    host = request.headers.get("host") or "127.0.0.1:3000"
+    return RedirectResponse("http://" + host + "/?chatgpt=" + flag, status_code=303, headers=NO_STORE)
 
 @app.post('/api/auth/chatgpt/disconnect')
 def chatgpt_disconnect(request: Request):
