@@ -164,7 +164,9 @@ form label,.active-provider-field{font-size:12px;color:var(--muted);display:grid
 .conn-error{color:var(--warn);min-height:1em}
 .conn-error:empty,#proposal-status:empty,#auth-error:empty,.composer-status:empty{display:none}
 #mcp-token-once{width:100%;min-height:72px;white-space:pre-wrap}
-#secret-list .entry,#mcp-tokens .entry{display:flex;justify-content:space-between;gap:12px;align-items:center}
+#secret-list .entry,#mcp-tokens .entry,#connected-keys .entry{display:flex;justify-content:space-between;gap:12px;align-items:center}
+#api-key-detect{color:var(--accent)}
+#byok-card #api-key-form label{display:flex;align-items:baseline;gap:8px}
 .agents{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
 .agent{background:var(--sidebar);border:1px solid var(--line);border-radius:12px;padding:14px;display:flex;gap:12px;align-items:center}
 .agent label{display:flex;gap:6px;align-items:center}

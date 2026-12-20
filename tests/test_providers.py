@@ -6,9 +6,9 @@ from decimal import Decimal
 
 from providers import (
     MANAGE_USAGE_URL, ProviderError, assemble_prompt, assign_active, choose_model, complete_model,
-    connection_view, encode_sse, guarded_estimate, merge_provider_streams, parse_models, parse_sse,
-    priced_models, proposal_draft, remembered_model, reserve_calls, resolve_active, route_targets,
-    run_fanout, settle_usage, stream_model,
+    connection_view, detect_api_key_provider, encode_sse, guarded_estimate, merge_provider_streams,
+    parse_models, parse_sse, priced_models, proposal_draft, remembered_model, reserve_calls,
+    resolve_active, route_targets, run_fanout, settle_usage, stream_model, verify_api_key,
 )
 from spend import CapExceeded, gate_paid_call, static_xai_models, summarize
 
@@ -33,6 +33,48 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(assemble_prompt("Goal", ["x" * 7000, "kept"], True)["notes"], [])
         with self.assertRaises(ValueError):
             assemble_prompt("  ", [], False)
+
+    def test_api_key_prefix_detects_provider(self):
+        self.assertEqual(detect_api_key_provider("xai-secret-value"), "xai")
+        self.assertEqual(detect_api_key_provider("sk-ant-secret-value"), "anthropic")
+        self.assertEqual(detect_api_key_provider("sk-or-v1-secret-value"), "openrouter")
+        self.assertEqual(detect_api_key_provider("AIzaSecretValue12"), "gemini")
+        self.assertEqual(detect_api_key_provider("sk-secret-value"), "openai")
+        self.assertEqual(detect_api_key_provider("sk-proj-secret-value"), "openai")
+        self.assertIsNone(detect_api_key_provider("not-a-known-key"))
+
+        seen = {}
+
+        def ok(url, headers):
+            seen.update(url=url, headers=headers)
+            return 200, b'{"data":[{"id":"grok-4.7"}]}'
+
+        verify_api_key("xai", "xai-secret-value", "https://api.x.ai/v1", get=ok)
+        self.assertEqual(seen["url"], "https://api.x.ai/v1/models")
+        self.assertEqual(seen["headers"]["Authorization"], "Bearer xai-secret-value")
+
+        def denied(url, headers):
+            return 401, b'{"error":{"message":"bad"}}'
+
+        with self.assertRaises(ProviderError) as rejected:
+            verify_api_key("openai", "sk-secret-value", "https://api.openai.com/v1", get=denied)
+        self.assertEqual(rejected.exception.status, 401)
+        self.assertIn("not saved", str(rejected.exception))
+        with self.assertRaises(ProviderError) as unsupported:
+            verify_api_key("anthropic", "sk-ant-secret-value", "https://api.anthropic.com/v1", get=ok)
+        self.assertIn("Anthropic", str(unsupported.exception))
+        self.assertIn("an Anthropic", str(unsupported.exception))
+        with self.assertRaises(ProviderError) as gemini:
+            verify_api_key("gemini", "AIzaSecretValue12", "https://generativelanguage.googleapis.com/v1", get=ok)
+        self.assertIn("a Gemini", str(gemini.exception))
+
+        def rejected(url, headers):
+            return 400, b'{"error":"bad key"}'
+
+        with self.assertRaises(ProviderError) as bad:
+            verify_api_key("xai", "xai-secret-value", "https://api.x.ai/v1", get=rejected)
+        self.assertEqual(bad.exception.status, 401)
+        self.assertIn("not saved", str(bad.exception))
 
     def test_routing_and_prices_gate_the_call(self):
         self.assertEqual(resolve_active({"active_provider": "xai"}), "xai")

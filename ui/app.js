@@ -36,10 +36,60 @@ function providerReady(){if(!providers||!providers.ready)return false;if(selecte
 function providerLabel(name){if(name==='chatgpt')return 'ChatGPT plan';if(name==='xai')return 'xAI';if(name==='openai')return 'OpenAI';if(name==='mcp')return 'Claude';return 'Model'}
 function shortLabel(name){if(name==='chatgpt')return 'ChatGPT';if(name==='xai')return 'Grok';if(name==='openai')return 'OpenAI';if(name==='mcp')return 'Claude';return 'Model'}
 function modeLabel(){const model=providers.active.model||'model';if(providers.active.provider==='chatgpt')return 'ChatGPT plan · '+model;if(providers.active.provider==='xai')return 'xAI API · '+model;return 'OpenAI API · '+model}
-function syncTargetOptions(){
-  const select=$('llm-target');if(!select.options||!select.options.length)return;
+function detectKeyLabel(value){
+  const key=String(value||'').trim();
+  if(key.startsWith('xai-'))return 'xAI';
+  if(key.startsWith('sk-ant-'))return 'Anthropic';
+  if(key.startsWith('sk-or-v1-'))return 'OpenRouter';
+  if(key.startsWith('AIza'))return 'Gemini';
+  if(key.startsWith('sk-'))return 'OpenAI';
+  return key?'Unrecognized':'';
+}
+function targetChoices(settings){
   const ready=new Set(readyTargets()),current=selectedTarget();
-  for(const option of select.options)option.disabled=option.value!=='all'&&option.value!==current&&!ready.has(option.value);
+  const live=['chatgpt','xai','openai'].filter(name=>ready.has(name)||current===name);
+  const rows=[];
+  if(live.length||current==='all')rows.push(['all',settings?'All connected LLMs':'All connected']);
+  if(settings){
+    rows.push(['mcp','Claude MCP queue (no live model)']);
+    if(ready.has('chatgpt')||current==='chatgpt')rows.push(['chatgpt','ChatGPT plan']);
+    if(ready.has('xai')||current==='xai')rows.push(['xai','xAI Grok API key']);
+    if(ready.has('openai')||current==='openai')rows.push(['openai','OpenAI API key']);
+  }else{
+    for(const name of live)rows.push([name,shortLabel(name)]);
+    rows.push(['mcp','Claude']);
+  }
+  return rows;
+}
+function fillTargetSelect(select,settings){
+  if(!select)return;
+  const current=selectedTarget();
+  if(select.options){
+    select.replaceChildren();
+    for(const [value,label] of targetChoices(settings)){
+      const option=document.createElement('option');
+      option.value=value;option.textContent=label;select.append(option);
+    }
+  }
+  select.value=current;
+}
+function renderConnectedKeys(){
+  const root=$('connected-keys');if(!root)return;
+  root.replaceChildren();
+  const byok=providers&&providers.byok||{};
+  const rows=[];
+  if(byok.xai&&byok.xai.configured)rows.push(['xai','xAI Grok']);
+  if(byok.openai&&byok.openai.configured)rows.push(['openai','OpenAI']);
+  if(!rows.length){root.append(el('small','No API keys connected.'));return}
+  for(const [id,label] of rows){
+    const row=el('div','','entry');
+    row.append(el('strong',label),el('small','Connected'));
+    const button=el('button','Remove','quiet');
+    button.type='button';
+    button.onclick=()=>saveKey(id,'').catch(e=>notice(e.message));
+    row.append(button);
+    root.append(row);
+  }
 }
 function fillModels(select, models, selected){select.replaceChildren();for(const model of models||[]){const option=document.createElement('option');option.value=model.slug;option.textContent=model.display_name||model.slug;select.append(option)}if(selected)select.value=selected;select.hidden=!liveProvider()||!(models&&models.length)}
 function paintConnection(){
@@ -54,18 +104,16 @@ function paintConnection(){
   $('chatgpt-error').textContent=authMessage||planMessage||modelError||'';
   $('issuer-warning').hidden=providers.official_issuer!==false;
   $('issuer-warning').textContent=providers.official_issuer===false?'This installation is not using the default OpenAI authorization host.':'';
-  $('xai-key-status').textContent=providers.byok.xai.configured?'Configured':'Not configured';
-  $('openai-key-status').textContent=providers.byok.openai.configured?'Configured':'Not configured';
+  renderConnectedKeys();
   paintSpendLine(usage);
   const composer=$('task-form');if(composer&&composer.dataset)composer.dataset.sendTo=selectedTarget();
-  if(document.activeElement!==$('active-provider'))$('active-provider').value=providers.active.provider||'mcp';
-  if(document.activeElement!==$('llm-target'))$('llm-target').value=selectedTarget();
-  syncTargetOptions();
+  fillTargetSelect($('active-provider'),true);
+  fillTargetSelect($('llm-target'),false);
   const models=providers.models&&liveProvider()?providers.models[liveProvider()]:[];
   fillModels($('model-picker'),models,providers.active.model);fillModels($('composer-model'),models,providers.active.model);
   const target=selectedTarget(),live=liveTargets();
   if(target==='all'){
-    $('composer-mode').textContent='All LLMs · '+(live.length?live.map(shortLabel).concat(['Claude']).join(', '):'Claude');
+    $('composer-mode').textContent='All connected · '+(live.length?live.map(shortLabel).concat(['Claude']).join(', '):'Claude');
     $('composer-hint').textContent=live.length?'Sends to every connected model and queues Claude. Approved memory is included only for live models. API-key calls stop at the daily cap.':'Only Claude is connected. The message is queued for MCP. No automatic AI calls.';
   }else if(providerReady()){
     $('composer-mode').textContent=modeLabel();
@@ -214,7 +262,7 @@ async function startChatGPT(purpose){
     location.assign(data.authorize_url);
   }catch(e){$('chatgpt-error').textContent=e.message}
 }
-async function saveKey(provider, value){applyProviderStatus(await api('/providers/byok',{provider,api_key:value}))}
+async function saveKey(provider, value){applyProviderStatus(await api('/providers/byok',provider?{provider,api_key:value}:{api_key:value}))}
 async function saveActive(provider, model){applyProviderStatus(await api('/providers/active',{provider,model:model||null}))}
 function readAuthResult(){
   let params;try{params=new URLSearchParams(location.search)}catch(e){return}
@@ -560,15 +608,22 @@ $('collab-cancel').onclick=()=>{if(activeCollabId)cancelCollab(activeCollabId)};
 $('chatgpt-connect').onclick=()=>startChatGPT('signin');
 $('chatgpt-enable').onclick=()=>startChatGPT('enable_plan');
 $('chatgpt-disconnect').onclick=async()=>{try{const data=await api('/auth/chatgpt/disconnect',{});authMessage=data.revocation_confirmed?'Disconnected.':'Disconnected on this machine. Remote revocation was not confirmed. You can also disconnect NEXUS in ChatGPT settings.';applyProviderStatus(data)}catch(e){$('chatgpt-error').textContent=e.message}};
-$('xai-key-form').onsubmit=async e=>{e.preventDefault();try{await saveKey('xai',$('xai-key').value);$('xai-key').value=''}catch(err){notice(err.message)}};
-$('openai-key-form').onsubmit=async e=>{e.preventDefault();try{await saveKey('openai',$('openai-key').value);$('openai-key').value=''}catch(err){notice(err.message)}};
-$('xai-key-clear').onclick=()=>saveKey('xai','').then(()=>{$('xai-key').value=''}).catch(e=>notice(e.message));
-$('openai-key-clear').onclick=()=>saveKey('openai','').then(()=>{$('openai-key').value=''}).catch(e=>notice(e.message));
+$('api-key').oninput=()=>{$('api-key-detect').textContent=detectKeyLabel($('api-key').value)};
+$('api-key-form').onsubmit=async e=>{e.preventDefault();const button=$('api-key-connect');button.disabled=true;button.textContent='Checking…';try{await saveKey('', $('api-key').value);$('api-key').value='';$('api-key-detect').textContent=''}catch(err){notice(err.message)}finally{button.disabled=false;button.textContent='Connect key'}};
 async function onTargetChange(select){
   const next=select.value,previous=selectedTarget();
   if(next===previous)return;
+  if(providers&&providers.active){
+    providers.active.provider=next;
+    if(next==='all'||next==='mcp')providers.active.model=null;
+    else{
+      const models=providers.models&&providers.models[next]||[];
+      if(models.length)providers.active.model=models[0].slug;
+    }
+    paintConnection();
+  }
   try{await saveActive(next,null)}
-  catch(e){notice(e.message);select.value=previous}
+  catch(e){notice(e.message);select.value=previous;if(providers&&providers.active){providers.active.provider=previous;paintConnection()}}
 }
 $('active-provider').onchange=$('llm-target').onchange=function(){return onTargetChange(this)};
 $('model-picker').onchange=$('composer-model').onchange=async function(){if(!liveProvider())return;const previous=providers.active.model||'';try{await saveActive(liveProvider(),this.value)}catch(e){notice(e.message);this.value=previous}};

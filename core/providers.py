@@ -411,6 +411,15 @@ def default_get(url, headers):
         raise ProviderError("The model list could not be reached.", 502, "unreachable") from exc
 
 
+def verify_get(url, headers):
+    try:
+        with httpx.Client(timeout=8, trust_env=False) as client:
+            response = client.get(url, headers=headers)
+            return response.status_code, response.content
+    except httpx.HTTPError as exc:
+        raise ProviderError("The provider could not be reached. The key was not saved.", 502, "unreachable") from exc
+
+
 def https_base(value, default):
     raw = (value or default).strip().rstrip("/")
     parsed = urlparse(raw)
@@ -488,6 +497,61 @@ def fetch_model_list(url, credential, get=default_get):
     if not data:
         raise ProviderError("The model list could not be read.", 502, "models")
     return parse_models(data)
+
+
+KEY_PREFIXES = (
+    ("xai-", "xai"),
+    ("sk-ant-", "anthropic"),
+    ("sk-or-v1-", "openrouter"),
+    ("AIza", "gemini"),
+    ("sk-", "openai"),
+)
+KEY_PROVIDER_NAMES = {
+    "xai": "xAI",
+    "openai": "OpenAI",
+    "anthropic": "Anthropic",
+    "openrouter": "OpenRouter",
+    "gemini": "Gemini",
+}
+SAVEABLE_KEYS = ("xai", "openai")
+
+
+def detect_api_key_provider(value):
+    """Return the provider id for a pasted key, or None when the prefix is unknown."""
+    key = str(value or "").strip()
+    for prefix, provider in KEY_PREFIXES:
+        if key.startswith(prefix):
+            return provider
+    return None
+
+
+def verify_api_key(provider, credential, base_url, get=verify_get):
+    """Confirm a BYOK key against that provider's models endpoint. Does not save."""
+    if provider not in SAVEABLE_KEYS:
+        name = KEY_PROVIDER_NAMES.get(provider, "That provider")
+        article = "an" if name[:1].lower() in "aeiou" else "a"
+        raise ProviderError(
+            f"This looks like {article} {name} key. NEXUS can save xAI and OpenAI keys.",
+            400,
+            "provider",
+        )
+    label = KEY_PROVIDER_NAMES.get(provider, "provider")
+    try:
+        status, raw = get(
+            str(base_url).rstrip("/") + "/models",
+            {"Authorization": "Bearer " + credential, "Accept": "application/json"},
+        )
+    except ProviderError as exc:
+        raise ProviderError(
+            f"The {label} API could not be reached. The key was not saved.",
+            502,
+            "unreachable",
+        ) from exc
+    _text, data = _decode(raw)
+    if status in (400, 401, 403):
+        raise ProviderError(f"The {label} API key was rejected. The key was not saved.", 401, "unauthorized")
+    if status >= 400 or not data:
+        raise ProviderError(f"The {label} API could not be reached. The key was not saved.", 502, "unreachable")
 
 
 def settle_usage(provider, model, usage, worst):
