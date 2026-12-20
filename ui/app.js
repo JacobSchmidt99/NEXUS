@@ -14,7 +14,7 @@ function message(t){$('message').textContent=t}function notice(t){$('notice').te
 function show(id){for(const p of ['hub','setup','workspace'])$(p).hidden=p!==id;
   $('page-title').textContent=id==='hub'?'Home':id==='setup'?'Settings':'Chat';
   for(const [button,target] of [['nav-home','hub'],['nav-chat','workspace'],['nav-settings','setup']])$(button).classList.toggle('active',target===id);
-  if(id==='hub')resizeCore();else syncMotion();
+  if(id==='hub')resizeCore();else if(id==='workspace')resizeChatCore();else syncMotion();
   if(id==='workspace'&&current)refreshActivity(true).catch(e=>notice(e.message));
   if(id==='setup'&&csrfToken)loadSecurity().catch(e=>notice(e.message));}
 let providers=null,authMessage='',collabBusy=false,activeCollabId=null;
@@ -641,7 +641,7 @@ $('advanced-memory').onclick=()=>switchView('memory');$('advanced-back').onclick
 $('toggle-project').onclick=()=>{$('project-form').hidden?openProjectForm():closeProjectForm()};
 function openProjectForm(){$('project-form').hidden=false;$('toggle-project').setAttribute('aria-expanded','true');$('project-name').focus()}
 function closeProjectForm(){$('project-form').hidden=true;$('toggle-project').setAttribute('aria-expanded','false')}
-function switchView(view){for(const name of ['chat','memory','tools'])$(name+'-view').hidden=name!==view;for(const button of document.querySelectorAll('[data-view]'))button.classList.toggle('active',button.dataset.view===view);if(view==='chat')refreshActivity(true).catch(e=>notice(e.message));}
+function switchView(view){for(const name of ['chat','memory','tools'])$(name+'-view').hidden=name!==view;for(const button of document.querySelectorAll('[data-view]'))button.classList.toggle('active',button.dataset.view===view);if(view==='chat'){refreshActivity(true).catch(e=>notice(e.message));resizeChatCore()}else syncMotion();}
 for(const button of document.querySelectorAll('[data-view]'))button.onclick=()=>switchView(button.dataset.view);
 $('review-link').onclick=()=>{taskFilter='all';switchView('chat');applyTaskFilter();const pending=document.querySelector('.needs-review')||$('proposals-panel');pending.scrollIntoView({block:'center',behavior:'smooth'})};$('refresh-all').onclick=()=>refreshActivity(true).catch(e=>notice(e.message));
 async function loadProjects(){projects=await api('/projects');if(!projects.some(p=>p.id===current)){try{current=localStorage.getItem('nexus-context')}catch{}if(!projects.some(p=>p.id===current))current=projects[0]?.id??null;}renderProjects();await history();await loadHandoffs();await loadProposals();await loadTasks();await loadChat();await loadCollab()}
@@ -795,7 +795,25 @@ async function refreshActivity(force=false){
 $('refresh-tasks').onclick=()=>refreshActivity(true).catch(e=>$('task-status').textContent=e.message);
 setInterval(()=>{if(!document.hidden&&!$('workspace').hidden&&!$('chat-view').hidden&&current)refreshActivity().catch(()=>{})},4500);
 // Procedural starfield: stationary celestial linework, in-place bloom, no external assets.
-const canvas=$('core'),ctx=canvas.getContext('2d');let w=0,h=0,t=0,last=0,frame=0,spriteSize='';const preference=matchMedia('(prefers-reduced-motion: reduce)');let paused=preference.matches;try{const saved=localStorage.getItem('nexus-motion');if(saved!==null)paused=saved==='paused'}catch{};
+let canvas=$('core'),ctx=canvas.getContext('2d');let w=0,h=0,t=0,last=0,frame=0,spriteSize='';const preference=matchMedia('(prefers-reduced-motion: reduce)');let paused=preference.matches;try{const saved=localStorage.getItem('nexus-motion');if(saved!==null)paused=saved==='paused'}catch{};
+const chatCanvas=$('chat-core');let chatCtx=null;try{chatCtx=chatCanvas&&chatCanvas.getContext('2d')}catch(e){}
+let chatW=0,chatH=0,chatBg='basic',chatInk='white';
+const CHAT_INKS={white:'#f3f7f5',mint:'#b8ffd8',cyan:'#c2f0ff',amber:'#ffe4b5'};
+try{const savedBg=localStorage.getItem('nexus-chat-bg');if(savedBg==='cosmic'||savedBg==='basic')chatBg=savedBg}catch{}
+try{const savedInk=localStorage.getItem('nexus-chat-ink');if(CHAT_INKS[savedInk])chatInk=savedInk}catch{}
+function chatCosmicVisible(){return chatBg==='cosmic'&&$('workspace')&&!$('workspace').hidden&&$('chat-view')&&!$('chat-view').hidden}
+function applyChatLook(){
+  const cosmic=chatBg==='cosmic';
+  if($('chat-cosmos'))$('chat-cosmos').hidden=!cosmic;
+  if($('workspace')&&$('workspace').classList)$('workspace').classList.toggle('chat-cosmic',cosmic);
+  if($('chat-bg-toggle')){$('chat-bg-toggle').textContent=cosmic?'Basic':'Cosmic';$('chat-bg-toggle').setAttribute('aria-pressed',String(cosmic))}
+  if($('chat-view')&&$('chat-view').style&&$('chat-view').style.setProperty)$('chat-view').style.setProperty('--chat-ink',CHAT_INKS[chatInk]||CHAT_INKS.white);
+  const picker=$('chat-ink');
+  if(picker)for(const button of picker.children||[]){if(button&&button.setAttribute)button.setAttribute('aria-pressed',String(button.dataset&&button.dataset.ink===chatInk))}
+  if(cosmic)resizeChatCore();else syncMotion();
+}
+function setChatBg(next){chatBg=next==='cosmic'?'cosmic':'basic';try{localStorage.setItem('nexus-chat-bg',chatBg)}catch{}applyChatLook()}
+function setChatInk(next){if(!CHAT_INKS[next])return;chatInk=next;try{localStorage.setItem('nexus-chat-ink',chatInk)}catch{}applyChatLook()}
 const FIELD=Array.from({length:168},(_,i)=>{const major=i%23===0;return {x:((i*137.508)%997)/997,y:((i*73.71)%991)/991,r:major?1.2:.26+(i%4)*.15,a:major?.82:.18+(i%6)*.07,tw:.45+(i%7)*.11,ph:i*.47}});
 const STRANDS=Array.from({length:26},(_,i)=>({a:i*2.399,phase:i*.62,alpha:.16+(i%5)*.045,tilt:.52+(i%6)*.045}));
 const BODIES=[{kind:'planet',x:.12,y:.40,s:.56,ph:.4,dense:true},{kind:'planet',x:.185,y:.68,s:.27,ph:1.5,dense:false},{kind:'planet',x:.67,y:.24,s:.3,ph:2.15,dense:true},{kind:'ringed',x:.87,y:.5,s:.66,ph:.75,dense:true},{kind:'dot',x:.93,y:.15,s:.08,ph:1.2,dense:false}];
@@ -898,10 +916,20 @@ function drawCore(){
   if(tile&&ctx.createPattern){ctx.save();ctx.globalAlpha=.14;const pattern=ctx.createPattern(tile,'repeat');if(pattern){ctx.fillStyle=pattern;ctx.fillRect(0,0,w,h)}ctx.restore()}
   ctx.globalAlpha=1;ctx.globalCompositeOperation='source-over';
 }
-function tick(ms){frame=0;if(paused||document.hidden||$('hub').hidden){last=0;return}if(!last||ms-last>=33){t+=last?Math.min((ms-last)/1000,.1)*.7:0;last=ms;drawCore()}frame=requestAnimationFrame(tick)}
-function syncMotion(){if(frame)cancelAnimationFrame(frame);frame=0;last=0;$('motion').textContent=paused?'Resume motion':'Pause motion';$('motion').setAttribute('aria-pressed',String(paused));if(!paused&&!document.hidden&&!$('hub').hidden)frame=requestAnimationFrame(tick)}
+function drawChatCore(){
+  if(!chatCosmicVisible()||!chatCtx||!chatW||!chatH)return;
+  const homeCanvas=canvas,homeCtx=ctx,homeW=w,homeH=h;
+  canvas=chatCanvas;ctx=chatCtx;w=chatW;h=chatH;
+  try{drawCore()}finally{canvas=homeCanvas;ctx=homeCtx;w=homeW;h=homeH}
+}
+function tick(ms){frame=0;if(paused||document.hidden){last=0;return}const hubOn=!$('hub').hidden,chatOn=chatCosmicVisible();if(!hubOn&&!chatOn){last=0;return}if(!last||ms-last>=33){t+=last?Math.min((ms-last)/1000,.1)*.7:0;last=ms;if(hubOn)drawCore();if(chatOn)drawChatCore()}frame=requestAnimationFrame(tick)}
+function syncMotion(){if(frame)cancelAnimationFrame(frame);frame=0;last=0;$('motion').textContent=paused?'Resume motion':'Pause motion';$('motion').setAttribute('aria-pressed',String(paused));if(!paused&&!document.hidden&&(!$('hub').hidden||chatCosmicVisible()))frame=requestAnimationFrame(tick)}
 function resizeCore(){if($('hub').hidden)return;w=canvas.clientWidth;h=canvas.clientHeight;if(w&&h&&ctx){const dpr=Math.min(devicePixelRatio||1,2),key=Math.round(w)+'x'+Math.round(h);if(key!==spriteSize){spriteCache.clear();spriteSize=key}canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr);if(ctx.setTransform)ctx.setTransform(dpr,0,0,dpr,0,0);drawCore()}syncMotion()}
-$('motion').onclick=()=>{paused=!paused;try{localStorage.setItem('nexus-motion',paused?'paused':'playing')}catch{}syncMotion()};document.addEventListener('visibilitychange',syncMotion);new ResizeObserver(resizeCore).observe(canvas);preference.addEventListener('change',e=>{if(e.matches){paused=true;syncMotion()}});resizeCore();
+function resizeChatCore(){if(!chatCosmicVisible()||!chatCanvas)return;chatW=chatCanvas.clientWidth;chatH=chatCanvas.clientHeight;if(chatW&&chatH&&chatCtx){const dpr=Math.min(devicePixelRatio||1,2);chatCanvas.width=Math.round(chatW*dpr);chatCanvas.height=Math.round(chatH*dpr);if(chatCtx.setTransform)chatCtx.setTransform(dpr,0,0,dpr,0,0);drawChatCore()}syncMotion()}
+$('motion').onclick=()=>{paused=!paused;try{localStorage.setItem('nexus-motion',paused?'paused':'playing')}catch{}syncMotion();if(paused){if(!$('hub').hidden)drawCore();drawChatCore()}};document.addEventListener('visibilitychange',syncMotion);new ResizeObserver(resizeCore).observe(canvas);if(chatCanvas)new ResizeObserver(resizeChatCore).observe(chatCanvas);preference.addEventListener('change',e=>{if(e.matches){paused=true;syncMotion();if(!$('hub').hidden)drawCore();drawChatCore()}});resizeCore();
+if($('chat-bg-toggle'))$('chat-bg-toggle').onclick=()=>setChatBg(chatBg==='cosmic'?'basic':'cosmic');
+if($('chat-ink'))$('chat-ink').onclick=e=>{const button=e.target&&e.target.closest?e.target.closest('[data-ink]'):e.target;if(button&&button.dataset)setChatInk(button.dataset.ink)};
+applyChatLook();
 let authBusy=false;
 async function enterApp(me){showSignedIn(me);await api('/health');try{await loadProviders()}catch(e){notice(e.message)}readAuthResult();await loadProjects();ready=true;$('begin').disabled=false;$('nav-chat').disabled=false;$('status').textContent='Local engine ready';show('hub')}
 $('auth-toggle').onclick=()=>{authMode=authMode==='login'?'signup':'login';$('auth-submit').textContent=authMode==='login'?'Sign in':'Create account';$('auth-toggle').textContent=authMode==='login'?'Create an account':'Already have an account? Sign in';$('auth-copy').textContent=authMode==='login'?'Sign in to your workspace.':'Create an account on this NEXUS server.';$('auth-password').setAttribute('autocomplete',authMode==='login'?'current-password':'new-password');$('auth-error').textContent=''};
