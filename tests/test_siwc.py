@@ -113,10 +113,13 @@ class SiwcTests(unittest.TestCase):
         )
         self.assertEqual(consent["prompt"], "consent")
         self.assertEqual(validate_redirect(CANONICAL_REDIRECT), CANONICAL_REDIRECT)
+        fallback = "http://127.0.0.1:54321/api/auth/chatgpt/callback"
+        self.assertEqual(validate_redirect(fallback), fallback)
         for bad in ("http://localhost:3000/api/auth/chatgpt/callback", "https://example.com/api/auth/chatgpt/callback", "http://127.0.0.1:3000/callback"):
             with self.assertRaises(ValueError):
                 validate_redirect(bad)
         self.assertEqual(redirect_from({}), CANONICAL_REDIRECT)
+        self.assertEqual(redirect_from({"NEXUS_CHATGPT_REDIRECT_URI": fallback}), fallback)
 
     def test_discovery_rejects_unexpected_hosts(self):
         document = dict(ENDS)

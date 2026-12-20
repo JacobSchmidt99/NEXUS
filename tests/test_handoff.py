@@ -39,3 +39,15 @@ class TestHandoff(unittest.TestCase):
                 os.environ.pop('NEXUS_PUBLIC_ORIGIN', None)
             else:
                 os.environ['NEXUS_PUBLIC_ORIGIN'] = previous
+    def test_desktop_loopback_port(self):
+        previous = os.environ.get('NEXUS_PORT')
+        os.environ['NEXUS_PORT'] = '54321'
+        try:
+            self.assertTrue(permit_request('GET','127.0.0.1:54321',None,None))
+            self.assertTrue(permit_request('POST','127.0.0.1:54321','http://127.0.0.1:54321','nexus-local'))
+            self.assertFalse(permit_request('GET','127.0.0.1:3000',None,None))
+        finally:
+            if previous is None:
+                os.environ.pop('NEXUS_PORT', None)
+            else:
+                os.environ['NEXUS_PORT'] = previous

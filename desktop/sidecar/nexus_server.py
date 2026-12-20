@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import os
 import signal
+import socket
 import sys
 import threading
 import time
@@ -52,7 +53,29 @@ def ui_dir():
     return bundle_root() / "ui"
 
 
-def prepare_environment():
+def loopback_redirect(port):
+    return f"http://{HOST}:{int(port)}/api/auth/chatgpt/callback"
+
+
+def port_free(port, host=HOST):
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        try:
+            sock.bind((host, int(port)))
+        except OSError:
+            return False
+    return True
+
+
+def choose_loopback_port(preferred=DEFAULT_PORT, host=HOST):
+    preferred = int(preferred)
+    if preferred > 0 and port_free(preferred, host):
+        return preferred
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind((host, 0))
+        return sock.getsockname()[1]
+
+
+def prepare_environment(port=DEFAULT_PORT):
     data = app_data_dir()
     data.mkdir(mode=0o700, parents=True, exist_ok=True)
     try:
@@ -62,7 +85,8 @@ def prepare_environment():
     os.environ["NEXUS_DATA_DIR"] = str(data)
     os.environ["NEXUS_SQLITE_PATH"] = str(data / "nexus.sqlite")
     os.environ["NEXUS_UI_DIR"] = str(ui_dir())
-    os.environ.setdefault("NEXUS_CHATGPT_REDIRECT_URI", "http://127.0.0.1:3000/api/auth/chatgpt/callback")
+    os.environ["NEXUS_PORT"] = str(int(port))
+    os.environ["NEXUS_CHATGPT_REDIRECT_URI"] = loopback_redirect(port)
     os.environ.setdefault("NEXUS_SECURE_COOKIES", "0")
     key_path = data / "master.key"
     if not os.environ.get("NEXUS_MASTER_KEY", "").strip():
@@ -79,7 +103,7 @@ def prepare_environment():
             os.environ["NEXUS_MASTER_KEY"] = key
     config_path = data / "config.json"
     if not config_path.is_file():
-        config_path.write_text('{"port": 3000}\n', encoding="utf-8")
+        config_path.write_text('{"port": %d}\n' % int(port), encoding="utf-8")
     return data
 
 
@@ -103,11 +127,43 @@ def install_sqlite():
 def parent_alive(pid):
     if pid <= 0:
         return True
+    if sys.platform == "win32":
+        return _windows_parent_alive(pid)
     try:
         os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
     except OSError:
         return False
     return True
+
+
+def _windows_parent_alive(pid):
+    import ctypes
+    from ctypes import wintypes
+
+    process_query_limited_information = 0x1000
+    still_active = 259
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+    kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    handle = kernel32.OpenProcess(process_query_limited_information, False, int(pid))
+    if not handle:
+        return False
+    try:
+        code = wintypes.DWORD()
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+            return True
+        return code.value == still_active
+    finally:
+        kernel32.CloseHandle(handle)
 
 
 def watch_parent(pid, stop):
@@ -152,7 +208,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.host not in ("127.0.0.1", "localhost"):
         raise SystemExit("NEXUS desktop binds 127.0.0.1 only.")
-    prepare_environment()
+    prepare_environment(args.port)
     sqlite_db = install_sqlite()
     application = build_app(sqlite_db)
 

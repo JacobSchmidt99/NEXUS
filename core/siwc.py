@@ -91,11 +91,20 @@ def valid_issued_client(value):
 
 def validate_redirect(uri):
     parsed = urllib.parse.urlsplit(uri or "")
-    if parsed.scheme != "http" or parsed.hostname != "127.0.0.1" or parsed.port != 3000:
-        raise ValueError("ChatGPT redirect must be http://127.0.0.1:3000/api/auth/chatgpt/callback.")
-    if parsed.path != CALLBACK_PATH or parsed.username or parsed.password or parsed.query or parsed.fragment:
-        raise ValueError("ChatGPT redirect must be http://127.0.0.1:3000/api/auth/chatgpt/callback.")
-    return CANONICAL_REDIRECT
+    port = parsed.port
+    if (
+        parsed.scheme != "http"
+        or parsed.hostname != "127.0.0.1"
+        or port is None
+        or not (1 <= port <= 65535)
+        or parsed.path != CALLBACK_PATH
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError("ChatGPT redirect must be http://127.0.0.1:<port>/api/auth/chatgpt/callback.")
+    return f"http://127.0.0.1:{port}{CALLBACK_PATH}"
 
 
 def same(left, right):
