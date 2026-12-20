@@ -5,3 +5,9 @@ __pycache__/
 .pytest_cache/
 .venv/
 node_modules/
+desktop/src-tauri/target/
+desktop/src-tauri/gen/
+desktop/src-tauri/binaries/nexus-server*
+desktop/sidecar/dist/
+desktop/sidecar/build/
+desktop/sidecar/*.spec.bak

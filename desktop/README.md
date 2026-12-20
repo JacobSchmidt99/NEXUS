@@ -1,16 +1,40 @@
-# NEXUS desktop preview v0.2.1
+# NEXUS desktop
 
-A Tauri 2 native Windows window for the local dashboard at 127.0.0.1:3000. When the port is unavailable, a bundled recovery screen explains how to start the engine. The shell exposes no native IPC capabilities to the dashboard. Sign-in and provider links open in the system browser only for https://auth.openai.com, https://chatgpt.com, https://claude.ai, and https://grok.com. API keys and OAuth tokens stay in the core service, not in the webview.
+Zero-Docker, zero-Python installer for Windows and macOS. A Tauri 2 window titled **NEXUS** starts the bundled `nexus-server` sidecar, waits for `GET /api/health`, then loads `http://127.0.0.1:3000`. User data (SQLite database, master key, config) lives in the OS app-data folder:
 
-## Build and test
+- Windows: `%APPDATA%\NEXUS`
+- macOS: `~/Library/Application Support/NEXUS`
 
-The Windows desktop preview workflow attempts to build an unsigned installer and executable from the desktop branch. Download the artifact from the successful Actions run, extract it and run the executable or installer. SmartScreen may identify the unsigned preview; do not disable SmartScreen. Verify the artifact is from this repository. WebView2 Runtime must be available.
+The sidecar binds `127.0.0.1:3000` so Sign in with ChatGPT can use `http://127.0.0.1:3000/api/auth/chatgpt/callback`. Sign-in and provider links for `auth.openai.com`, `chatgpt.com`, `claude.ai`, and `grok.com` open in the system browser. Quitting the window stops the sidecar.
 
-For local builds on Windows with Rust, the supported Visual Studio C++ build tools and Node.js installed:
-```powershell
+## Local build
+
+Install Rust, Node.js 22, Python 3.12, and the platform compiler (Visual Studio C++ tools on Windows, Xcode CLT on macOS). From the repository root:
+
+```bash
+python desktop/build-sidecar.py
 cd desktop
 npm install
 npm run build
 ```
 
-Test startup with backend running and stopped; app navigation, Cosmic Hub animation, existing projects, manual handoffs and provider links opening in the default browser. Verify window close does not stop Docker or delete data. Measure RAM and startup time. This is a development shell only: local endpoint identity, installer signing, dependency lockfiles and the Docker-free SQLite/sidecar architecture are still open.
+`build-sidecar.py` writes `desktop/src-tauri/binaries/nexus-server-<target-triple>` (`.exe` on Windows). Tauri then produces:
+
+- Windows: `.exe` (NSIS) and `.msi`
+- macOS: `.dmg`
+
+Unsigned builds may trigger SmartScreen or Gatekeeper. WebView2 Runtime is required on Windows.
+
+To run the sidecar without Tauri:
+
+```bash
+PYTHONPATH=core python desktop/sidecar/nexus_server.py --port 3000
+```
+
+## Release
+
+```bash
+git tag v0.1.0 && git push --tags
+```
+
+The `release-desktop` workflow also accepts **Run workflow**. Tag builds attach the Windows and macOS installers to the GitHub Release.
