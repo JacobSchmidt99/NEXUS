@@ -32,6 +32,7 @@ from siwc import (
     OAuthError, agent_name_from, begin_login, complete_login, configured_key,
     disconnect_login, fetch_discovery, fetch_jwks, official_endpoints, redirect_from,
     resource_from, resolve_endpoints, set_api_key, usable_access_token, refresh_login,
+    clean_api_key,
 )
 from spend import (
     CapExceeded, cap_decision, charges_byok, daily_cap_from, money, output_limit_from,
@@ -39,9 +40,10 @@ from spend import (
 )
 from providers import (
     ProviderError, assemble_prompt, assign_active, bounded_text, complete_model,
-    connection_view, encode_sse, fetch_model_list, guarded_estimate, https_base,
-    merge_provider_streams, priced_models, proposal_draft, remembered_model, reserve_calls,
-    resolve_active, route_targets, run_fanout, settle_usage, stream_model,
+    connection_view, detect_api_key_provider, encode_sse, fetch_model_list, guarded_estimate,
+    https_base, merge_provider_streams, priced_models, proposal_draft, remembered_model,
+    reserve_calls, resolve_active, route_targets, run_fanout, settle_usage, stream_model,
+    verify_api_key,
 )
 from hub import hub_summary
 from collab import (
@@ -745,7 +747,7 @@ class SignIn(BaseModel):
     purpose: str = "signin"
 
 class ByokBody(BaseModel):
-    provider: str
+    provider: str = ""
     api_key: str = ""
 
 class ActiveBody(BaseModel):
@@ -826,20 +828,41 @@ def chatgpt_disconnect(request: Request):
 @app.post('/api/providers/byok')
 def save_byok(body: ByokBody, request: Request):
     user = actor(request)
+    raw = (body.api_key or "").strip()
+    provider = (body.provider or "").strip()
+    if raw:
+        try:
+            key = clean_api_key(raw)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        detected = detect_api_key_provider(key)
+        if not detected:
+            raise HTTPException(400, "The API key prefix was not recognized. The key was not saved.")
+        if provider and provider != detected:
+            raise HTTPException(400, "The API key does not match the selected provider. The key was not saved.")
+        provider = detected
+        cfg = runtime_settings()
+        base = cfg["xai_base"] if provider == "xai" else cfg["openai_base"]
+        try:
+            verify_api_key(provider, key, base)
+        except ProviderError as exc:
+            raise HTTPException(exc.status, str(exc))
+    elif provider not in ("xai", "openai"):
+        raise HTTPException(400, "Choose a saved API key to remove.")
     try:
         with state_store(user['id']).exclusive() as (data, save):
-            set_api_key(data, body.provider, body.api_key)
+            set_api_key(data, provider, raw)
             save()
     except ValueError as exc:
         raise HTTPException(400, str(exc))
-    _MODELS.pop((str(user['id']), body.provider), None)
+    _MODELS.pop((str(user['id']), provider), None)
     view, _state = provider_snapshot(user['id'], force=True)
     return private(view)
 
 @app.post('/api/providers/active')
 def save_active(body: ActiveBody, request: Request):
     user = actor(request)
-    view, state = provider_snapshot(user['id'], force=True)
+    view, state = provider_snapshot(user['id'])
     account = state.get("account") or {}
     try:
         with state_store(user['id']).exclusive() as (data, save):

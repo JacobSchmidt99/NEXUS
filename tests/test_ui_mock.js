@@ -1,7 +1,8 @@
 const fs=require('fs'),vm=require('vm'),assert=require('assert'),path=require('path');
 const dir=path.join(__dirname,'../ui'),html=fs.readFileSync(path.join(dir,'index.html'),'utf8'),js=fs.readFileSync(path.join(dir,'app.js'),'utf8');
 class Element{
- constructor(tag='div'){this.tagName=tag;this.children=[];this.value='';this.textContent='';this.hidden=false;this.disabled=false;this.dataset={};this.className='';this.firstChild={textContent:''};this.classList={toggle:()=>{}}}
+ constructor(tag='div'){this.tagName=tag;this.children=[];this.value='';this.textContent='';this.hidden=false;this.disabled=false;this.dataset={};this.className='';this.style={setProperty(){}};this.firstChild={textContent:''};const el=this;this.classList={toggle:(name,on)=>{const parts=String(el.className||'').split(/\s+/).filter(Boolean);const has=parts.includes(name);const next=on===undefined?!has:!!on;el.className=(next?(has?parts:parts.concat(name)):parts.filter(part=>part!==name)).join(' ')},add:name=>{el.classList.toggle(name,true)},remove:name=>{el.classList.toggle(name,false)},contains:name=>String(el.className||'').split(/\s+/).includes(name)}}
+ get options(){return this.children}
  append(...v){this.children.push(...v)}
  replaceChildren(...v){this.children=[...v]}
  setAttribute(){} addEventListener(){} focus(){} scrollIntoView(){}
@@ -102,6 +103,12 @@ function boot(fetchImpl,search=''){
  assert(connections.includes('id="active-provider"'),'Active provider belongs in AI connections');
  const keys=html.slice(html.indexOf('API keys (optional)'),html.indexOf('>Appearance<'));
  assert(!keys.includes('active-provider'),'Active provider is not buried in API keys');
+ assert(keys.includes('id="api-key"'),'A single API key paste box is present');
+ assert(!keys.includes('id="xai-key"')&&!keys.includes('id="openai-key"'),'Per-provider key inputs are gone');
+ assert(html.includes('<option value="all">All connected</option>'),'Chat Send to uses All connected');
+ assert(html.includes('id="chat-bg-toggle"')&&html.includes('id="chat-ink"')&&html.includes('id="chat-core"')&&html.includes('id="chat-look-toggle"')&&html.includes('id="chat-look-panel"'),'Chat look controls and cosmic canvas are present');
+ assert(!html.slice(html.indexOf('workspace-header'),html.indexOf('id="empty"')).includes('chat-bg-toggle'),'Chat appearance controls are not in the header');
+ assert(html.includes('Crisp White')&&html.includes('Matrix Mint')&&html.includes('Ice Cyan')&&html.includes('Soft Amber'),'Chat text presets are labeled');
  assert(html.includes('id="stop-stream"'));
  assert.equal(ids['llm-target'].value,'mcp');
  assert.equal(ids['active-provider'].value,'mcp');
@@ -134,6 +141,12 @@ function boot(fetchImpl,search=''){
  ids['advanced-back'].onclick();assert.equal(ids['tools-view'].hidden,false);ids['nav-home'].onclick();assert.equal(ids.hub.hidden,false);assert.equal(ids['hub-agents'].children.length,4);assert.equal(ids.usage.children.length,3);assert(ids.counts.textContent.includes('$0.0000'));assert(ids.counts.textContent.includes('$1.00'));assert(ids.counts.textContent.includes('API '));assert.equal(ids['live-count'].textContent,'0 live');assert(find(ids['live-chart'],'No live models connected.'));assert(find(ids['prompt-queue'],'Prompt Queue / MCP'));assert(!find(ids['live-chart'],'Claude'));assert(find(ids['usage-chart'],'No connected models yet.'));assert(!find(ids['usage-chart'],'0 in / 0 out'));assert(html.includes('>Continue with ChatGPT</button>'));assert(html.includes('https://chatgpt.com/#settings'));assert(html.includes('Using ChatGPT plan'));assert.equal(ids['chatgpt-plan-badge'].hidden,true);
  assert.equal(ids.motion.textContent,'On');ids.motion.onclick();assert.equal(ids.motion.textContent,'Off');ids.motion.onclick();assert.equal(ids.motion.textContent,'On');
  assert.equal(ids['settings-email'].textContent,'owner@example.com');
+ ids['api-key'].value='xai-test-key-value-123';
+ ids['api-key'].oninput();
+ assert.equal(ids['api-key-detect'].textContent,'xAI');
+ await ids['api-key-form'].onsubmit({preventDefault(){}});
+ await flush();
+ assert(calls.some(x=>x.url==='/api/providers/byok'&&x.method==='POST'&&x.data.api_key==='xai-test-key-value-123'&&!x.data.provider),'Single paste box posts the key for server-side detection');
  assert.equal(ids['account-email'].textContent,'owner@example.com');
  await ids['chatgpt-connect'].onclick();await flush();assert.equal(ctx.location.assigned,'https://auth.openai.com/api/accounts/authorize?client_id=dynamic_agent_client');
  providerState={...providerState,active:{provider:'chatgpt',model:'gpt-test'},available:['chatgpt','mcp'],ready:true,disconnected:false,chatgpt:{registered:true,connected:true,email:'owner@example.com',plan_usage_enabled:true,sharing:true,models:[{slug:'gpt-test',display_name:'GPT Test'}]},models:{...providerState.models,chatgpt:[{slug:'gpt-test',display_name:'GPT Test'}]}};
@@ -145,6 +158,8 @@ function boot(fetchImpl,search=''){
  assert.equal(stopShown,true,'Stop is available while a reply is streaming');
  assert.equal(ids['llm-target'].value,'chatgpt');
  assert.equal(ids['active-provider'].value,'chatgpt');
+ assert.deepEqual(ids['llm-target'].children.map(option=>option.value),['all','chatgpt','mcp']);
+ assert.equal(ids['llm-target'].children[0].textContent,'All connected');
  assert.equal(tasks.length,1,'A connected prompt must not also queue an MCP task');
  const propose=find(ids['chat-log'],'Propose memory note');assert(propose);await propose.onclick();await flush();
  assert(calls.some(x=>x.url.endsWith('/propose')&&x.method==='POST'));
@@ -154,13 +169,16 @@ function boot(fetchImpl,search=''){
  ctx.applyProviderStatus(providerState);
  assert.equal(ids['llm-target'].value,'all');
  assert.equal(ids['active-provider'].value,'all');
- assert(ids['composer-mode'].textContent.includes('All LLMs'));
+ assert.deepEqual(ids['llm-target'].children.map(option=>option.value),['all','chatgpt','xai','mcp']);
+ assert(ids['composer-mode'].textContent.includes('All connected'));
  assert(ids['composer-mode'].textContent.includes('ChatGPT'));
  assert(ids['composer-mode'].textContent.includes('Grok'));
  assert(find(ids['hub-agents'],'Included in All LLMs'));
  assert(find(ids['hub-agents'],'Queued with All LLMs'));
  assert(find(ids['hub-agents'],'Prompt Queue / MCP'));
  assert.equal(ids['live-count'].textContent,'2 live');
+ assert(find(ids['connected-keys'],'xAI Grok'));
+ assert(find(ids['connected-keys'],'Connected'));
  assert(find(ids['live-chart'],'xAI Grok'));
  assert(!find(ids['live-chart'],'OpenAI API'));
  assert.equal(ids['composer-model'].hidden,true);
