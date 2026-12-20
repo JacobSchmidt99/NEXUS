@@ -1,7 +1,7 @@
 const fs=require('fs'),vm=require('vm'),assert=require('assert'),path=require('path');
 const dir=path.join(__dirname,'../ui'),html=fs.readFileSync(path.join(dir,'index.html'),'utf8'),js=fs.readFileSync(path.join(dir,'app.js'),'utf8');
 class Element{
- constructor(tag='div'){this.tagName=tag;this.children=[];this.value='';this.textContent='';this.hidden=false;this.disabled=false;this.dataset={};this.className='';this.style={setProperty(){}};this.firstChild={textContent:''};this.classList={toggle:()=>{}}}
+ constructor(tag='div'){this.tagName=tag;this.children=[];this.value='';this.textContent='';this.hidden=false;this.disabled=false;this.dataset={};this.className='';this.style={setProperty(){}};this.firstChild={textContent:''};const el=this;this.classList={toggle:(name,on)=>{const parts=String(el.className||'').split(/\s+/).filter(Boolean);const has=parts.includes(name);const next=on===undefined?!has:!!on;el.className=(next?(has?parts:parts.concat(name)):parts.filter(part=>part!==name)).join(' ')},add:name=>{el.classList.toggle(name,true)},remove:name=>{el.classList.toggle(name,false)},contains:name=>String(el.className||'').split(/\s+/).includes(name)}}
  get options(){return this.children}
  append(...v){this.children.push(...v)}
  replaceChildren(...v){this.children=[...v]}
@@ -106,7 +106,8 @@ function boot(fetchImpl,search=''){
  assert(keys.includes('id="api-key"'),'A single API key paste box is present');
  assert(!keys.includes('id="xai-key"')&&!keys.includes('id="openai-key"'),'Per-provider key inputs are gone');
  assert(html.includes('<option value="all">All connected</option>'),'Chat Send to uses All connected');
- assert(html.includes('id="chat-bg-toggle"')&&html.includes('id="chat-ink"')&&html.includes('id="chat-core"'),'Chat look controls and cosmic canvas are present');
+ assert(html.includes('id="chat-bg-toggle"')&&html.includes('id="chat-ink"')&&html.includes('id="chat-core"')&&html.includes('id="chat-look-toggle"')&&html.includes('id="chat-look-panel"'),'Chat look controls and cosmic canvas are present');
+ assert(!html.slice(html.indexOf('workspace-header'),html.indexOf('id="empty"')).includes('chat-bg-toggle'),'Chat appearance controls are not in the header');
  assert(html.includes('Crisp White')&&html.includes('Matrix Mint')&&html.includes('Ice Cyan')&&html.includes('Soft Amber'),'Chat text presets are labeled');
  assert(html.includes('id="stop-stream"'));
  assert.equal(ids['llm-target'].value,'mcp');
