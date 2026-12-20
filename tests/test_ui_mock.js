@@ -139,6 +139,7 @@ function boot(fetchImpl,search=''){
  ids['nav-settings'].onclick();assert.equal(ids.setup.hidden,false);ids.continue.onclick();await flush();assert.equal(ids['tools-view'].hidden,false);ids['advanced-memory'].onclick();assert.equal(ids['memory-view'].hidden,false);
  assert.equal(ids['chat-view'].hidden,true);
  ids['advanced-back'].onclick();assert.equal(ids['tools-view'].hidden,false);ids['nav-home'].onclick();assert.equal(ids.hub.hidden,false);assert.equal(ids['hub-agents'].children.length,4);assert.equal(ids.usage.children.length,3);assert(ids.counts.textContent.includes('$0.0000'));assert(ids.counts.textContent.includes('$1.00'));assert(ids.counts.textContent.includes('API '));assert.equal(ids['live-count'].textContent,'0 live');assert(find(ids['live-chart'],'No live models connected.'));assert(find(ids['prompt-queue'],'Prompt Queue / MCP'));assert(!find(ids['live-chart'],'Claude'));assert(find(ids['usage-chart'],'No connected models yet.'));assert(!find(ids['usage-chart'],'0 in / 0 out'));assert(html.includes('>Continue with ChatGPT</button>'));assert(html.includes('https://chatgpt.com/#settings'));assert(html.includes('Using ChatGPT plan'));assert.equal(ids['chatgpt-plan-badge'].hidden,true);
+ assert.equal(ids.motion.textContent,'On');ids.motion.onclick();assert.equal(ids.motion.textContent,'Off');ids.motion.onclick();assert.equal(ids.motion.textContent,'On');
  assert.equal(ids['settings-email'].textContent,'owner@example.com');
  ids['api-key'].value='xai-test-key-value-123';
  ids['api-key'].oninput();
