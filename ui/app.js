@@ -14,7 +14,7 @@ function message(t){$('message').textContent=t}function notice(t){$('notice').te
 function show(id){for(const p of ['hub','setup','workspace'])$(p).hidden=p!==id;
   $('page-title').textContent=id==='hub'?'Home':id==='setup'?'Settings':'Chat';
   for(const [button,target] of [['nav-home','hub'],['nav-chat','workspace'],['nav-settings','setup']])$(button).classList.toggle('active',target===id);
-  if(id==='hub')resizeCore();else syncMotion();
+  if(id==='hub')resizeCore();else if(id==='workspace')resizeChatCore();else syncMotion();
   if(id==='workspace'&&current)refreshActivity(true).catch(e=>notice(e.message));
   if(id==='setup'&&csrfToken)loadSecurity().catch(e=>notice(e.message));}
 let providers=null,authMessage='',collabBusy=false,activeCollabId=null;
@@ -36,10 +36,60 @@ function providerReady(){if(!providers||!providers.ready)return false;if(selecte
 function providerLabel(name){if(name==='chatgpt')return 'ChatGPT plan';if(name==='xai')return 'xAI';if(name==='openai')return 'OpenAI';if(name==='mcp')return 'Claude';return 'Model'}
 function shortLabel(name){if(name==='chatgpt')return 'ChatGPT';if(name==='xai')return 'Grok';if(name==='openai')return 'OpenAI';if(name==='mcp')return 'Claude';return 'Model'}
 function modeLabel(){const model=providers.active.model||'model';if(providers.active.provider==='chatgpt')return 'ChatGPT plan · '+model;if(providers.active.provider==='xai')return 'xAI API · '+model;return 'OpenAI API · '+model}
-function syncTargetOptions(){
-  const select=$('llm-target');if(!select.options||!select.options.length)return;
+function detectKeyLabel(value){
+  const key=String(value||'').trim();
+  if(key.startsWith('xai-'))return 'xAI';
+  if(key.startsWith('sk-ant-'))return 'Anthropic';
+  if(key.startsWith('sk-or-v1-'))return 'OpenRouter';
+  if(key.startsWith('AIza'))return 'Gemini';
+  if(key.startsWith('sk-'))return 'OpenAI';
+  return key?'Unrecognized':'';
+}
+function targetChoices(settings){
   const ready=new Set(readyTargets()),current=selectedTarget();
-  for(const option of select.options)option.disabled=option.value!=='all'&&option.value!==current&&!ready.has(option.value);
+  const live=['chatgpt','xai','openai'].filter(name=>ready.has(name)||current===name);
+  const rows=[];
+  if(live.length||current==='all')rows.push(['all',settings?'All connected LLMs':'All connected']);
+  if(settings){
+    rows.push(['mcp','Claude MCP queue (no live model)']);
+    if(ready.has('chatgpt')||current==='chatgpt')rows.push(['chatgpt','ChatGPT plan']);
+    if(ready.has('xai')||current==='xai')rows.push(['xai','xAI Grok API key']);
+    if(ready.has('openai')||current==='openai')rows.push(['openai','OpenAI API key']);
+  }else{
+    for(const name of live)rows.push([name,shortLabel(name)]);
+    rows.push(['mcp','Claude']);
+  }
+  return rows;
+}
+function fillTargetSelect(select,settings){
+  if(!select)return;
+  const current=selectedTarget();
+  if(select.options){
+    select.replaceChildren();
+    for(const [value,label] of targetChoices(settings)){
+      const option=document.createElement('option');
+      option.value=value;option.textContent=label;select.append(option);
+    }
+  }
+  select.value=current;
+}
+function renderConnectedKeys(){
+  const root=$('connected-keys');if(!root)return;
+  root.replaceChildren();
+  const byok=providers&&providers.byok||{};
+  const rows=[];
+  if(byok.xai&&byok.xai.configured)rows.push(['xai','xAI Grok']);
+  if(byok.openai&&byok.openai.configured)rows.push(['openai','OpenAI']);
+  if(!rows.length){root.append(el('small','No API keys connected.'));return}
+  for(const [id,label] of rows){
+    const row=el('div','','entry');
+    row.append(el('strong',label),el('small','Connected'));
+    const button=el('button','Remove','quiet');
+    button.type='button';
+    button.onclick=()=>saveKey(id,'').catch(e=>notice(e.message));
+    row.append(button);
+    root.append(row);
+  }
 }
 function fillModels(select, models, selected){select.replaceChildren();for(const model of models||[]){const option=document.createElement('option');option.value=model.slug;option.textContent=model.display_name||model.slug;select.append(option)}if(selected)select.value=selected;select.hidden=!liveProvider()||!(models&&models.length)}
 function paintConnection(){
@@ -54,18 +104,16 @@ function paintConnection(){
   $('chatgpt-error').textContent=authMessage||planMessage||modelError||'';
   $('issuer-warning').hidden=providers.official_issuer!==false;
   $('issuer-warning').textContent=providers.official_issuer===false?'This installation is not using the default OpenAI authorization host.':'';
-  $('xai-key-status').textContent=providers.byok.xai.configured?'Configured':'Not configured';
-  $('openai-key-status').textContent=providers.byok.openai.configured?'Configured':'Not configured';
+  renderConnectedKeys();
   paintSpendLine(usage);
   const composer=$('task-form');if(composer&&composer.dataset)composer.dataset.sendTo=selectedTarget();
-  if(document.activeElement!==$('active-provider'))$('active-provider').value=providers.active.provider||'mcp';
-  if(document.activeElement!==$('llm-target'))$('llm-target').value=selectedTarget();
-  syncTargetOptions();
+  fillTargetSelect($('active-provider'),true);
+  fillTargetSelect($('llm-target'),false);
   const models=providers.models&&liveProvider()?providers.models[liveProvider()]:[];
   fillModels($('model-picker'),models,providers.active.model);fillModels($('composer-model'),models,providers.active.model);
   const target=selectedTarget(),live=liveTargets();
   if(target==='all'){
-    $('composer-mode').textContent='All LLMs · '+(live.length?live.map(shortLabel).concat(['Claude']).join(', '):'Claude');
+    $('composer-mode').textContent='All connected · '+(live.length?live.map(shortLabel).concat(['Claude']).join(', '):'Claude');
     $('composer-hint').textContent=live.length?'Sends to every connected model and queues Claude. Approved memory is included only for live models. API-key calls stop at the daily cap.':'Only Claude is connected. The message is queued for MCP. No automatic AI calls.';
   }else if(providerReady()){
     $('composer-mode').textContent=modeLabel();
@@ -214,7 +262,7 @@ async function startChatGPT(purpose){
     location.assign(data.authorize_url);
   }catch(e){$('chatgpt-error').textContent=e.message}
 }
-async function saveKey(provider, value){applyProviderStatus(await api('/providers/byok',{provider,api_key:value}))}
+async function saveKey(provider, value){applyProviderStatus(await api('/providers/byok',provider?{provider,api_key:value}:{api_key:value}))}
 async function saveActive(provider, model){applyProviderStatus(await api('/providers/active',{provider,model:model||null}))}
 function readAuthResult(){
   let params;try{params=new URLSearchParams(location.search)}catch(e){return}
@@ -423,7 +471,7 @@ async function sendLive(){
 }
 $('stop-stream').hidden=true;
 $('stop-stream').onclick=()=>cancelStream();
-document.addEventListener('keydown',e=>{if(e.key==='Escape'&&streamControl){e.preventDefault();cancelStream()}});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&streamControl){e.preventDefault();cancelStream()}if(e.key==='Escape'&&chatLookIsOpen()){e.preventDefault();setChatLookOpen(false)}});
 function syncCollabButton(){
   const button=$('collab-run');
   if(!button)return;
@@ -560,15 +608,22 @@ $('collab-cancel').onclick=()=>{if(activeCollabId)cancelCollab(activeCollabId)};
 $('chatgpt-connect').onclick=()=>startChatGPT('signin');
 $('chatgpt-enable').onclick=()=>startChatGPT('enable_plan');
 $('chatgpt-disconnect').onclick=async()=>{try{const data=await api('/auth/chatgpt/disconnect',{});authMessage=data.revocation_confirmed?'Disconnected.':'Disconnected on this machine. Remote revocation was not confirmed. You can also disconnect NEXUS in ChatGPT settings.';applyProviderStatus(data)}catch(e){$('chatgpt-error').textContent=e.message}};
-$('xai-key-form').onsubmit=async e=>{e.preventDefault();try{await saveKey('xai',$('xai-key').value);$('xai-key').value=''}catch(err){notice(err.message)}};
-$('openai-key-form').onsubmit=async e=>{e.preventDefault();try{await saveKey('openai',$('openai-key').value);$('openai-key').value=''}catch(err){notice(err.message)}};
-$('xai-key-clear').onclick=()=>saveKey('xai','').then(()=>{$('xai-key').value=''}).catch(e=>notice(e.message));
-$('openai-key-clear').onclick=()=>saveKey('openai','').then(()=>{$('openai-key').value=''}).catch(e=>notice(e.message));
+$('api-key').oninput=()=>{$('api-key-detect').textContent=detectKeyLabel($('api-key').value)};
+$('api-key-form').onsubmit=async e=>{e.preventDefault();const button=$('api-key-connect');button.disabled=true;button.textContent='Checking…';try{await saveKey('', $('api-key').value);$('api-key').value='';$('api-key-detect').textContent=''}catch(err){notice(err.message)}finally{button.disabled=false;button.textContent='Connect key'}};
 async function onTargetChange(select){
   const next=select.value,previous=selectedTarget();
   if(next===previous)return;
+  if(providers&&providers.active){
+    providers.active.provider=next;
+    if(next==='all'||next==='mcp')providers.active.model=null;
+    else{
+      const models=providers.models&&providers.models[next]||[];
+      if(models.length)providers.active.model=models[0].slug;
+    }
+    paintConnection();
+  }
   try{await saveActive(next,null)}
-  catch(e){notice(e.message);select.value=previous}
+  catch(e){notice(e.message);select.value=previous;if(providers&&providers.active){providers.active.provider=previous;paintConnection()}}
 }
 $('active-provider').onchange=$('llm-target').onchange=function(){return onTargetChange(this)};
 $('model-picker').onchange=$('composer-model').onchange=async function(){if(!liveProvider())return;const previous=providers.active.model||'';try{await saveActive(liveProvider(),this.value)}catch(e){notice(e.message);this.value=previous}};
@@ -586,7 +641,7 @@ $('advanced-memory').onclick=()=>switchView('memory');$('advanced-back').onclick
 $('toggle-project').onclick=()=>{$('project-form').hidden?openProjectForm():closeProjectForm()};
 function openProjectForm(){$('project-form').hidden=false;$('toggle-project').setAttribute('aria-expanded','true');$('project-name').focus()}
 function closeProjectForm(){$('project-form').hidden=true;$('toggle-project').setAttribute('aria-expanded','false')}
-function switchView(view){for(const name of ['chat','memory','tools'])$(name+'-view').hidden=name!==view;for(const button of document.querySelectorAll('[data-view]'))button.classList.toggle('active',button.dataset.view===view);if(view==='chat')refreshActivity(true).catch(e=>notice(e.message));}
+function switchView(view){for(const name of ['chat','memory','tools'])$(name+'-view').hidden=name!==view;for(const button of document.querySelectorAll('[data-view]'))button.classList.toggle('active',button.dataset.view===view);if(view==='chat'){refreshActivity(true).catch(e=>notice(e.message));resizeChatCore()}else syncMotion();}
 for(const button of document.querySelectorAll('[data-view]'))button.onclick=()=>switchView(button.dataset.view);
 $('review-link').onclick=()=>{taskFilter='all';switchView('chat');applyTaskFilter();const pending=document.querySelector('.needs-review')||$('proposals-panel');pending.scrollIntoView({block:'center',behavior:'smooth'})};$('refresh-all').onclick=()=>refreshActivity(true).catch(e=>notice(e.message));
 async function loadProjects(){projects=await api('/projects');if(!projects.some(p=>p.id===current)){try{current=localStorage.getItem('nexus-context')}catch{}if(!projects.some(p=>p.id===current))current=projects[0]?.id??null;}renderProjects();await history();await loadHandoffs();await loadProposals();await loadTasks();await loadChat();await loadCollab()}
@@ -740,7 +795,43 @@ async function refreshActivity(force=false){
 $('refresh-tasks').onclick=()=>refreshActivity(true).catch(e=>$('task-status').textContent=e.message);
 setInterval(()=>{if(!document.hidden&&!$('workspace').hidden&&!$('chat-view').hidden&&current)refreshActivity().catch(()=>{})},4500);
 // Procedural starfield: stationary celestial linework, in-place bloom, no external assets.
-const canvas=$('core'),ctx=canvas.getContext('2d');let w=0,h=0,t=0,last=0,frame=0,spriteSize='';const preference=matchMedia('(prefers-reduced-motion: reduce)');let paused=preference.matches;try{const saved=localStorage.getItem('nexus-motion');if(saved!==null)paused=saved==='paused'}catch{};
+let canvas=$('core'),ctx=canvas.getContext('2d');let w=0,h=0,t=0,last=0,frame=0,spriteSize='';const preference=matchMedia('(prefers-reduced-motion: reduce)');let paused=preference.matches;try{const saved=localStorage.getItem('nexus-motion');if(saved!==null)paused=saved==='paused'}catch{};
+const chatCanvas=$('chat-core');let chatCtx=null;try{chatCtx=chatCanvas&&chatCanvas.getContext('2d')}catch(e){}
+let chatW=0,chatH=0,chatBg='basic',chatInk='white';
+const CHAT_INKS={white:'#f3f7f5',mint:'#b8ffd8',cyan:'#c2f0ff',amber:'#ffe4b5'};
+try{const savedBg=localStorage.getItem('nexus-chat-bg');if(savedBg==='cosmic'||savedBg==='basic')chatBg=savedBg}catch{}
+try{const savedInk=localStorage.getItem('nexus-chat-ink');if(CHAT_INKS[savedInk])chatInk=savedInk}catch{}
+function chatCosmicVisible(){return chatBg==='cosmic'&&$('workspace')&&!$('workspace').hidden&&$('chat-view')&&!$('chat-view').hidden}
+function applyChatLook(){
+  const cosmic=chatBg==='cosmic';
+  if($('chat-cosmos'))$('chat-cosmos').hidden=!cosmic;
+  if($('workspace')&&$('workspace').classList)$('workspace').classList.toggle('chat-cosmic',cosmic);
+  if($('chat-bg-toggle')){$('chat-bg-toggle').textContent=cosmic?'Basic':'Cosmic';$('chat-bg-toggle').setAttribute('aria-pressed',String(cosmic))}
+  if($('chat-view')&&$('chat-view').style&&$('chat-view').style.setProperty)$('chat-view').style.setProperty('--chat-ink',CHAT_INKS[chatInk]||CHAT_INKS.white);
+  const picker=$('chat-ink');
+  if(picker)for(const button of picker.children||[]){if(button&&button.setAttribute)button.setAttribute('aria-pressed',String(button.dataset&&button.dataset.ink===chatInk))}
+  if(cosmic)resizeChatCore();else syncMotion();
+}
+function setChatBg(next){chatBg=next==='cosmic'?'cosmic':'basic';try{localStorage.setItem('nexus-chat-bg',chatBg)}catch{}applyChatLook()}
+function setChatInk(next){if(!CHAT_INKS[next])return;chatInk=next;try{localStorage.setItem('nexus-chat-ink',chatInk)}catch{}applyChatLook()}
+function chatLookIsOpen(){const look=$('chat-look');return !!(look&&String(look.className||'').split(/\s+/).includes('open'))}
+function placeChatLookPanel(){
+  const panel=$('chat-look-panel');
+  if(!panel||!panel.classList)return;
+  if(panel.classList.remove)panel.classList.remove('drop-up');
+  if(typeof panel.getBoundingClientRect!=='function')return;
+  const box=panel.getBoundingClientRect();
+  const width=typeof window!=='undefined'?window.innerWidth:0;
+  if(box.width&&(box.right>width-8||width<720)&&panel.classList.add)panel.classList.add('drop-up');
+}
+function setChatLookOpen(on){
+  const look=$('chat-look'),btn=$('chat-look-toggle');
+  if(!look||!btn)return;
+  if(look.classList&&look.classList.toggle)look.classList.toggle('open',!!on);
+  else look.className=on?'chat-look open':'chat-look';
+  btn.setAttribute('aria-expanded',String(!!on));
+  if(on)placeChatLookPanel();
+}
 const FIELD=Array.from({length:168},(_,i)=>{const major=i%23===0;return {x:((i*137.508)%997)/997,y:((i*73.71)%991)/991,r:major?1.2:.26+(i%4)*.15,a:major?.82:.18+(i%6)*.07,tw:.45+(i%7)*.11,ph:i*.47}});
 const STRANDS=Array.from({length:26},(_,i)=>({a:i*2.399,phase:i*.62,alpha:.16+(i%5)*.045,tilt:.52+(i%6)*.045}));
 const BODIES=[{kind:'planet',x:.12,y:.40,s:.56,ph:.4,dense:true},{kind:'planet',x:.185,y:.68,s:.27,ph:1.5,dense:false},{kind:'planet',x:.67,y:.24,s:.3,ph:2.15,dense:true},{kind:'ringed',x:.87,y:.5,s:.66,ph:.75,dense:true},{kind:'dot',x:.93,y:.15,s:.08,ph:1.2,dense:false}];
@@ -843,10 +934,22 @@ function drawCore(){
   if(tile&&ctx.createPattern){ctx.save();ctx.globalAlpha=.14;const pattern=ctx.createPattern(tile,'repeat');if(pattern){ctx.fillStyle=pattern;ctx.fillRect(0,0,w,h)}ctx.restore()}
   ctx.globalAlpha=1;ctx.globalCompositeOperation='source-over';
 }
-function tick(ms){frame=0;if(paused||document.hidden||$('hub').hidden){last=0;return}if(!last||ms-last>=33){t+=last?Math.min((ms-last)/1000,.1)*.7:0;last=ms;drawCore()}frame=requestAnimationFrame(tick)}
-function syncMotion(){if(frame)cancelAnimationFrame(frame);frame=0;last=0;$('motion').textContent=paused?'Resume motion':'Pause motion';$('motion').setAttribute('aria-pressed',String(paused));if(!paused&&!document.hidden&&!$('hub').hidden)frame=requestAnimationFrame(tick)}
+function drawChatCore(){
+  if(!chatCosmicVisible()||!chatCtx||!chatW||!chatH)return;
+  const homeCanvas=canvas,homeCtx=ctx,homeW=w,homeH=h;
+  canvas=chatCanvas;ctx=chatCtx;w=chatW;h=chatH;
+  try{drawCore()}finally{canvas=homeCanvas;ctx=homeCtx;w=homeW;h=homeH}
+}
+function tick(ms){frame=0;if(paused||document.hidden){last=0;return}const hubOn=!$('hub').hidden,chatOn=chatCosmicVisible();if(!hubOn&&!chatOn){last=0;return}if(!last||ms-last>=33){t+=last?Math.min((ms-last)/1000,.1)*.7:0;last=ms;if(hubOn)drawCore();if(chatOn)drawChatCore()}frame=requestAnimationFrame(tick)}
+function syncMotion(){if(frame)cancelAnimationFrame(frame);frame=0;last=0;$('motion').textContent=paused?'Resume motion':'Pause motion';$('motion').setAttribute('aria-pressed',String(paused));if(!paused&&!document.hidden&&(!$('hub').hidden||chatCosmicVisible()))frame=requestAnimationFrame(tick)}
 function resizeCore(){if($('hub').hidden)return;w=canvas.clientWidth;h=canvas.clientHeight;if(w&&h&&ctx){const dpr=Math.min(devicePixelRatio||1,2),key=Math.round(w)+'x'+Math.round(h);if(key!==spriteSize){spriteCache.clear();spriteSize=key}canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr);if(ctx.setTransform)ctx.setTransform(dpr,0,0,dpr,0,0);drawCore()}syncMotion()}
-$('motion').onclick=()=>{paused=!paused;try{localStorage.setItem('nexus-motion',paused?'paused':'playing')}catch{}syncMotion()};document.addEventListener('visibilitychange',syncMotion);new ResizeObserver(resizeCore).observe(canvas);preference.addEventListener('change',e=>{if(e.matches){paused=true;syncMotion()}});resizeCore();
+function resizeChatCore(){if(!chatCosmicVisible()||!chatCanvas)return;chatW=chatCanvas.clientWidth;chatH=chatCanvas.clientHeight;if(chatW&&chatH&&chatCtx){const dpr=Math.min(devicePixelRatio||1,2);chatCanvas.width=Math.round(chatW*dpr);chatCanvas.height=Math.round(chatH*dpr);if(chatCtx.setTransform)chatCtx.setTransform(dpr,0,0,dpr,0,0);drawChatCore()}syncMotion()}
+$('motion').onclick=()=>{paused=!paused;try{localStorage.setItem('nexus-motion',paused?'paused':'playing')}catch{}syncMotion();if(paused){if(!$('hub').hidden)drawCore();drawChatCore()}};document.addEventListener('visibilitychange',syncMotion);new ResizeObserver(resizeCore).observe(canvas);if(chatCanvas)new ResizeObserver(resizeChatCore).observe(chatCanvas);preference.addEventListener('change',e=>{if(e.matches){paused=true;syncMotion();if(!$('hub').hidden)drawCore();drawChatCore()}});resizeCore();
+if($('chat-bg-toggle'))$('chat-bg-toggle').onclick=()=>setChatBg(chatBg==='cosmic'?'basic':'cosmic');
+if($('chat-ink'))$('chat-ink').onclick=e=>{const button=e.target&&e.target.closest?e.target.closest('[data-ink]'):e.target;if(button&&button.dataset)setChatInk(button.dataset.ink)};
+if($('chat-look-toggle'))$('chat-look-toggle').onclick=e=>{if(e&&e.stopPropagation)e.stopPropagation();setChatLookOpen(!chatLookIsOpen())};
+document.addEventListener('click',e=>{if(!chatLookIsOpen())return;const look=$('chat-look');if(look&&look.contains&&look.contains(e.target))return;setChatLookOpen(false)});
+applyChatLook();
 let authBusy=false;
 async function enterApp(me){showSignedIn(me);await api('/health');try{await loadProviders()}catch(e){notice(e.message)}readAuthResult();await loadProjects();ready=true;$('begin').disabled=false;$('nav-chat').disabled=false;$('status').textContent='Local engine ready';show('hub')}
 $('auth-toggle').onclick=()=>{authMode=authMode==='login'?'signup':'login';$('auth-submit').textContent=authMode==='login'?'Sign in':'Create account';$('auth-toggle').textContent=authMode==='login'?'Create an account':'Already have an account? Sign in';$('auth-copy').textContent=authMode==='login'?'Sign in to your workspace.':'Create an account on this NEXUS server.';$('auth-password').setAttribute('autocomplete',authMode==='login'?'current-password':'new-password');$('auth-error').textContent=''};

@@ -2,6 +2,7 @@
 import hashlib
 import os
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 import psycopg
 from psycopg.rows import dict_row
@@ -343,7 +344,13 @@ class TestAuthDatabase(unittest.TestCase):
     def test_provider_keys_are_encrypted_per_user(self):
         owner, _token = self.signup('provider-a@example.com')
         secret = 'xai-secret-value'
-        saved = self.post('/api/providers/byok', {'provider': 'xai', 'api_key': secret}, owner['csrf_token'])
+        unknown = self.post('/api/providers/byok', {'api_key': 'not-a-recognized-key'}, owner['csrf_token'])
+        self.assertEqual(unknown.status_code, 400, unknown.text)
+        anthropic = self.post('/api/providers/byok', {'api_key': 'sk-ant-secret-value'}, owner['csrf_token'])
+        self.assertEqual(anthropic.status_code, 400, anthropic.text)
+        self.assertIn('Anthropic', anthropic.text)
+        with patch('app.verify_api_key', return_value=None), patch('app.fetch_model_list', return_value=[]):
+            saved = self.post('/api/providers/byok', {'api_key': secret}, owner['csrf_token'])
         self.assertEqual(saved.status_code, 200, saved.text)
         self.assertNotIn(secret, saved.text)
         self.assertTrue(saved.json()['byok']['xai']['configured'])
@@ -360,6 +367,7 @@ class TestAuthDatabase(unittest.TestCase):
         self.assertEqual(other_view.status_code, 200, other_view.text)
         self.assertFalse(other_view.json()['byok']['xai']['configured'])
         self.use(owner_cookie, owner['csrf_token'])
-        again = client.get('/api/providers')
+        with patch('app.fetch_model_list', return_value=[]):
+            again = client.get('/api/providers')
         self.assertTrue(again.json()['byok']['xai']['configured'])
         self.assertNotIn(secret, again.text)
