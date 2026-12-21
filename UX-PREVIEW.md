@@ -1,9 +1,0 @@
-# v0.4.2 — minimal NEXUS home and conversations
-
-The standalone app is the workspace. The primary UI now has Home, New chat, recent conversations and Settings. The welcome text and suggested prompts are gone; the procedural Nexus star sits in the background of the home hub. Provider availability and usage are shown without fictional connection or subscription statistics. The hub distinguishes previously recorded Claude MCP task activity from a currently verified connection (not yet supported); ChatGPT and Grok remain manual handoff only. Provider subscription quotas are unavailable. NEXUS itself makes zero automatic model calls.
-
-New chat opens a clean composer using the existing selected local context. If the database is empty, starting a chat creates one default context. Previous tasks are available as recent conversations; each submitted prompt is currently a separate MCP task, not a multi-turn provider session. The actual Claude MCP scope is still configured in Claude Desktop, and users must ask it to pick up work; the UI does not change that scope or invoke the provider. Review actions remain inline, including explicit approval of suggested memory. Existing memory, manual handoffs, simulation, and alternate contexts are available under Settings > Advanced settings. No database migration, provider credentials, or deletion.
-
-Upgrade from the existing cloned repository: git fetch origin; git switch v0.4.2-minimal-ui; docker compose up -d --build. Refresh/reopen the desktop app. Preserve the .env and Docker volumes. No new executable or Claude configuration changes for an already-working single-context pilot.
-
-Checks: JavaScript syntax and mock DOM tests for task queue, history, new chat, acceptance and memory, settings, and provider/usage display. Windows desktop and real database integration validation are still required. This is a UI iteration, not automated multi-provider orchestration.
