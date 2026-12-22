@@ -6,7 +6,7 @@
     "dev": "next dev",
     "build": "next build && node scripts/migrate.mjs",
     "start": "next start",
-    "test": "node --import tsx --test --test-concurrency=1 lib/core.test.ts"
+    "test": "node --import tsx --test --test-concurrency=1 lib/core.test.ts lib/dispatch.test.ts"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.6.3",
