@@ -100,6 +100,7 @@ describe("nexus", { concurrency: 1 }, () => {
     delete process.env.GEMINI_API_KEY;
     delete process.env.RESEND_API_KEY;
     delete process.env.APP_ORIGIN;
+    delete process.env.GROK_HANDOFF_OWNER_ID;
     delete process.env.GROK_HANDOFF_WEBHOOK_URL;
     delete process.env.GROK_HANDOFF_WEBHOOK_SECRET;
     resetPending();
@@ -1652,6 +1653,12 @@ describe("nexus", { concurrency: 1 }, () => {
 
     process.env.GROK_HANDOFF_WEBHOOK_URL = "https://hooks.example.test/grok";
     process.env.GROK_HANDOFF_WEBHOOK_SECRET = "handoff-secret-not-for-logs";
+    const sample = { content: "Saved locally", kind: "fact", tags: "for-grok", project: "nexus" };
+    await saveMemory(userId, sample);
+    process.env.GROK_HANDOFF_OWNER_ID = userId;
+    await saveMemory(otherId, sample);
+    await saveMemory(userId, { ...sample, project: "invalid slug" });
+    assert.equal(calls.length, 0);
     const saved = await saveMemory(userId, {
       content: "Please brief Grok",
       kind: "decision",
@@ -1748,5 +1755,10 @@ describe("nexus", { concurrency: 1 }, () => {
     assert.equal("tags" in marked && hasTag(marked.tags, "handoff-completed"), true);
     const stolen = await completeHandoff(otherId, memoryId);
     assert.equal("error" in stolen, true);
+    await sql("update grok_handoff_budget set used=10, window_start=now()+interval '1 minute' where user_id=$1", [userId]);
+    const limited = await saveMemory(userId, sample);
+    assert.ok("id" in limited);
+    const rows = await sql<{status:string}>("select status from grok_handoff_dispatches where memory_id=$1", [limited.id]);
+    assert.equal(rows[0]?.status, "limited");
   });
 });
