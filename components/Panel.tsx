@@ -126,7 +126,8 @@ export function BrainExplorer() {
                   <form
                     onSubmit={(event) => {
                       event.preventDefault();
-                      void brainAction({ action: "update-note", id: note.id, ...draft }).then(() => {
+                      void brainAction({ action: "update-note", id: note.id, ...draft }).then((result) => {
+                        if (!result.okHttp) { window.alert(String(result.error || "Update failed.")); return; }
                         setEditing(null);
                         return refresh();
                       });
@@ -203,16 +204,25 @@ function ClientGraph({ clients }: { clients: ConnectedClient[] }) {
 export function MemoryModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { refresh } = useSession();
   const [draft, setDraft] = useState(blank());
+  const [delivery, setDelivery] = useState("");
   if (!open) return null;
   return (
     <div className="modal-layer">
-      <button type="button" className="modal-backdrop" aria-label="Close memory form" onClick={onClose} />
+      <button type="button" className="modal-backdrop" aria-label="Close memory form" onClick={() => { setDelivery(""); onClose(); }} />
       <form
         className="memory-modal"
         onSubmit={(event) => {
           event.preventDefault();
           if (!draft.content.trim()) return;
-          void brainAction({ action: "save", ...draft }).then(() => {
+          void brainAction({ action: "save", ...draft }).then((response) => {
+            if (!response.okHttp) { setDelivery(String(response.error || "Could not save memory.")); return; }
+            const handoff = response.handoff as {status:string; manual_prompt?:string} | undefined;
+            if (handoff?.manual_prompt) {
+              setDraft(blank());
+              setDelivery("Saved. Grok delivery " + handoff.status + ". " + handoff.manual_prompt);
+              return refresh();
+            }
+            setDelivery("");
             setDraft(blank());
             onClose();
             return refresh();
@@ -220,6 +230,7 @@ export function MemoryModal({ open, onClose }: { open: boolean; onClose: () => v
         }}
       >
         <h2>Add memory</h2>
+        {delivery && <p role="status">{delivery}</p>}
         <textarea value={draft.content} onChange={(event) => setDraft({ ...draft, content: event.target.value })} rows={4} placeholder="Fact, preference, or decision" />
         <div className="modal-fields">
           <select value={draft.kind} onChange={(event) => setDraft({ ...draft, kind: event.target.value })} aria-label="Memory kind">

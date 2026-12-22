@@ -13,7 +13,7 @@ import {
   signup,
 } from "./auth";
 import { createMcpToken, listConnectedClients, listMcpTokens, mergeGuestKeys, revokeMcpToken } from "./brain";
-import { deleteNote, listNotes, promotePending, saveMemory, updateNote } from "./memory";
+import { NOTE_TOO_LONG, tooLong, deleteNote, listNotes, promotePending, saveMemory, updateNote } from "./memory";
 import { beginLimit, readLimitedJson } from "./limit";
 import { loadSession } from "./session";
 
@@ -148,7 +148,7 @@ export async function handleBrain(req: Request): Promise<Response> {
       return json(200, { notes, tokens, clients });
     }
     if (req.method !== "POST") return json(405, { error: "Method not allowed" });
-    const payload = await readJson(req, 32_768);
+    const payload = await readJson(req, 196_608);
     if (payload instanceof Response) return payload;
     if (!payload || typeof payload !== "object") return json(400, { error: "Invalid request" });
     const body = payload as Record<string, unknown>;
@@ -164,6 +164,7 @@ export async function handleBrain(req: Request): Promise<Response> {
       return "error" in created ? json(400, created) : json(200, created);
     }
     if (action === "update-note") {
+      if (typeof body.content === "string" && tooLong(body.content)) return json(400, { error: NOTE_TOO_LONG });
       const ok = await updateNote(account.id, typeof body.id === "string" ? body.id : "", {
         content: typeof body.content === "string" ? body.content : "",
         kind: typeof body.kind === "string" ? body.kind : "fact",

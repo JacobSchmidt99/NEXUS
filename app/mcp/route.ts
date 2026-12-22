@@ -22,7 +22,7 @@ export async function POST(req: Request): Promise<Response> {
     return Response.json({ jsonrpc: "2.0", id: null, error: { code: -32000, message: "Too many requests" } }, { status: 429 });
   }
   try {
-    const text = await readLimitedText(req, 32_768);
+    const text = await readLimitedText(req, 196_608);
     if (text === null) {
       return Response.json({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Request is too large" } }, { status: 413 });
     }
