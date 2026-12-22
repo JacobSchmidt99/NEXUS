@@ -1,3 +1,20 @@
+# NEXUS hosted dispatcher · personal pilot 0.2
+
+The proposed deployment uses the existing Next.js app and its managed Postgres. No SQLite, additional listener, cron, paid API fallback or persistent process is needed on the host. The files service.mjs and test.mjs below are the older local simulation only. Do not run that server alongside the hosted endpoint. Local jobs are not imported.
+
+## Before live use
+
+1. Review and apply PR #31 first. Owner-only Grok handoffs remain on the existing memory route. Set GROK_HANDOFF_PAUSED=yes to stop those independently. Never give anyone the owner's credentials.
+2. Apply migration 012 with the normal build. Set DISPATCH_OWNER_ID to the internal user ID of the single account receiving results. Keep DISPATCH_LIVE unset. Each enabled role needs a different random secret of at least 32 characters. Store all credentials outside git. DISPATCH_OWNER controls approvals, cancellation and pause. DISPATCH_GROK and DISPATCH_CHATGPT may propose reviews. DISPATCH_CLAUDE supports proposals and Claude callbacks. DISPATCH_CODEX can only poll and submit results. These role credentials are independent of memory OAuth and must be rotated separately.
+3. The proposed URL is https://nexusbrain.apps.grok.bot/api/dispatch/mcp with Authorization Bearer role secret. Requires a client supporting static headers; a normal memory connection alone does not expose these new tools. For owner CLI set NEXUS_HOSTED=yes and DISPATCH_OWNER on a trusted machine. Run node dispatcher/owner.mjs get_agent_status. Check the deployed endpoint, timeouts, quota settings and Windows account isolation before enabling anything. No live verification has been performed.
+4. Use the Claude cloud routine instructions below, substituting /api/dispatch/mcp for /mcp. Scope the credential to this route. If a proxy can only scope by host, use a dedicated client that sends the header only to this path. Only use the routine trigger token. Never enable metered fallback. Check provider credit and overage settings separately.
+5. When approved set DISPATCH_LIVE=yes. The default is owner approval with dispatch_task. Optional DISPATCH_ROUTES is an explicit comma-separated allowlist such as grok>codex,chatgpt>claude. Leave it blank until tested. A credential matching a route may immediately spend subscription usage. Keep execution contexts separate from proposer credentials. Do not enable automatic onward delegation from a task. Only use trusted prompts. A result never starts work.
+6. The service handles Claude delivery during the authorized HTTP request. One unresolved job holds the provider slot. A 429 blocks the whole provider until Retry-After (default one hour). No background resend. Busy drafts require a later explicit dispatch. For uncertain calls check the provider before confirming stopped. Codex checks in from Windows. Health is evaluated on requests, not via a timer. An idle gap over 60 seconds, including a hosting outage, can cause conservative manual fallback. Active reviews can stay busy up to 30 minutes without polling. Unresolved runs are always visible under blockers. No push notification.
+7. Results are committed together with a shared memory (first 4,000 characters including task ID, fixed handoff-result tag). Full text stays in dispatch_jobs. Only submit results safe for all clients on the owner's memory account. Other-agent credentials cannot read the job. Limit 60 requests and 10 proposals per role per minute. Run npm test for hosted tests and node --test dispatcher/test.mjs for the legacy simulator.
+
+---
+
+## Legacy local reference only (v0.1)
 # NEXUS Dispatcher · private pilot
 
 Single-owner companion service, Node 24, no npm dependencies. Runs separately from the public Next.js app. Its stateless JSON MCP endpoint is a second connector. This dispatcher ignores memory tags. The separate NEXUS app handles for-grok independently of this service and its pause switch, no billing API, no deployment. Jobs and results live in SQLite, not shared memory. Only the owner credential can start jobs.

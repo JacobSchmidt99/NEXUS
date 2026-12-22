@@ -1,8 +1,10 @@
-// Loopback only. Keep this credential out of provider environments.
+// Explicit hosted opt-in. Keep this credential out of provider environments.
 const [name = "get_agent_status", json = "{}"] = process.argv.slice(2);
 if (!process.env.DISPATCH_OWNER) throw Error("Set DISPATCH_OWNER");
 const r = await fetch(
-  "http://127.0.0.1:" + (Number(process.env.PORT) || 4782) + "/mcp",
+  process.env.NEXUS_HOSTED === "yes"
+    ? "https://nexusbrain.apps.grok.bot/api/dispatch/mcp"
+    : "http://127.0.0.1:" + (Number(process.env.PORT) || 4782) + "/mcp",
   {
     method: "POST",
     redirect: "error",

@@ -81,6 +81,12 @@ export async function worker(env) {
         params: { name, arguments: args },
       }),
     });
+    if (r.status === 413 && name === "submit_result") {
+      console.error(
+        "Result exceeds server limit. Check the run before retrying.",
+      );
+      return null;
+    }
     const body = await r.json();
     return decodeReply(body, name);
   }

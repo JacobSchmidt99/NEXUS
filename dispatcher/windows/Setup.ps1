@@ -27,6 +27,9 @@ function Stop-NexusPilot {
     } | ForEach-Object { Stop-Process -Id $_.ProcessId -ErrorAction SilentlyContinue }
     Write-Host 'Startup disabled. A running Codex review may still finish separately.'
 }
+$endpoint='https://nexusbrain.apps.grok.bot/api/dispatch/mcp'
+$identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+$account=$identity.Name
 $bin=Find-NexusCodex
 if($Action -eq 1){
     if($node){ & $node.Source -v }else{Write-Host 'Node.js missing. Install Node 24 LTS from https://nodejs.org/ then reopen.'}
@@ -40,7 +43,20 @@ if($Action -ge 8){
     Test-NexusPilot
     if($Action -eq 9 -and (Read-Host 'Type REMOVE to delete the pilot directory and settings') -cne 'REMOVE'){return}
     Stop-NexusPilot
-    if($Action -eq 9){Remove-Item -LiteralPath $root -Recurse -Force}
+    if($Action -eq 9){
+        $released=$false
+        for($n=0;$n -lt 20;$n++){
+            try{
+                $probe=[IO.File]::Open((Join-Path $root 'worker.lock'),'OpenOrCreate','ReadWrite','None')
+                $probe.Dispose()
+                $released=$true
+                break
+            }catch{Start-Sleep -Milliseconds 250}
+        }
+        if(!$released){throw 'Worker still locked. Stop it and retry. Settings have not been removed.'}
+        if(Test-Path $config){Remove-Item -LiteralPath $config -Force}
+        Remove-Item -LiteralPath $root -Recurse -Force
+    }
     return
 }
 if(!$node -or [int](& $node.Source -p 'parseInt(process.versions.node)') -lt 24){throw 'Install Node.js 24 or later from https://nodejs.org/ and reopen.'}
@@ -65,20 +81,35 @@ if($Action -eq 3){
 }
 if(!$bin){throw 'Native Codex missing. Use option 3.'}
 if($env:OPENAI_API_KEY -or $env:CODEX_API_KEY){throw 'Use a Windows account with no OpenAI or Codex API keys.'}
+if($Action -in 4,5,7){
+    Write-Host 'Use a separate standard Windows user with only a dedicated review checkout. Never use your everyday profile.'
+    if(([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'Do not run elevated.'}
+    if((Read-Host "Confirm this is a dedicated account by typing $account") -cne $account){throw 'Account not confirmed.'}
+}
 if($Action -eq 4){ & $bin login; return }
-$login=(& cmd.exe /d /s /c ('""'+$bin+'" login status 2>&1"') | Out-String)
-if($LASTEXITCODE -or $login -notmatch 'Logged in (using|with) ChatGPT'){throw 'Sign in with ChatGPT using option 4.'}
+$start=[Diagnostics.ProcessStartInfo]::new()
+$start.FileName=$bin
+$start.Arguments='login status'
+$start.UseShellExecute=$false
+$start.RedirectStandardOutput=$true
+$start.RedirectStandardError=$true
+$process=[Diagnostics.Process]::Start($start)
+$out=$process.StandardOutput.ReadToEndAsync()
+$err=$process.StandardError.ReadToEndAsync()
+if(!$process.WaitForExit(15000)){ $process.Kill(); throw 'Login check timed out.' }
+$login=$out.Result+$err.Result
+if($process.ExitCode -ne 0 -or $login -notmatch 'Logged in (using|with) ChatGPT'){throw 'Sign in with ChatGPT using option 4.'}
 if($Action -eq 5){
-    $url=[uri](Read-Host 'Trusted dispatcher HTTPS URL ending in /mcp')
-    if($url.Scheme -ne 'https' -or $url.UserInfo -or $url.Query -or $url.Fragment -or $url.AbsolutePath -ne '/mcp'){throw 'Invalid HTTPS endpoint.'}
+    Write-Host "Pinned endpoint $endpoint"
     $dir=(Get-Item -LiteralPath (Read-Host 'Absolute path to dedicated trusted Git checkout')).FullName
     if(!(Test-Path -LiteralPath (Join-Path $dir '.git'))){throw 'Missing Git checkout.'}
     $key=Read-Host 'Worker token only (DISPATCH_CODEX)' -AsSecureString
-    $settings=[pscustomobject]@{Url=$url.AbsoluteUri;Directory=$dir;Token=$key}
+    $settings=[pscustomobject]@{Url=$endpoint;Sid=$identity.User.Value;Directory=$dir;Token=$key}
 }else{
     if(!(Test-Path $config)){throw 'Use option 5 first.'}
     $settings=Import-Clixml -LiteralPath $config
 }
+if($settings.Url -cne $endpoint -or $settings.Sid -ne $identity.User.Value){throw 'Invalid endpoint or account. Reconfigure via option 5.'}
 if($Action -eq 5 -or $Action -eq 7){
     $headers=@{Authorization='Bearer '+[Net.NetworkCredential]::new('',$settings.Token).Password}
     $r=Invoke-RestMethod -Method Post -Uri $settings.Url -Headers $headers -MaximumRedirection 0 -TimeoutSec 15 -ContentType 'application/json' -Body '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
@@ -98,7 +129,7 @@ if($Action -eq 5 -or $Action -eq 7){
 }
 $lock=[IO.File]::Open((Join-Path $root 'worker.lock'),'OpenOrCreate','ReadWrite','None')
 try{
-    $env:DISPATCH_URL=$settings.Url
+    $env:DISPATCH_URL=$endpoint
     $env:REVIEW_DIR=$settings.Directory
     $env:CODEX_BIN=$bin
     $env:RUN_CODEX='yes'

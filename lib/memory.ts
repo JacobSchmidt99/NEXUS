@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { sql } from "./db";
+import { dispatchGrokHandoff, hasTag, tagTokens } from "./grok-handoff";
 
 export const MEMORY_KINDS = ["fact", "preference", "decision"] as const;
 export type MemoryKind = (typeof MEMORY_KINDS)[number];
@@ -110,6 +111,57 @@ export async function recentDecisions(userId: string, project = "", limit = 8): 
   );
 }
 
+export async function insertMemoryNote(input: {
+  id: string;
+  userId: string;
+  body: string;
+  kind: string;
+  project: string;
+  tags: string;
+  source: string;
+  ignoreConflict?: boolean;
+}): Promise<boolean> {
+  const rows = input.ignoreConflict
+    ? await sql<{ id: string }>(
+        "insert into memory_notes (id, user_id, body, kind, project, tags, source) values ($1, $2, $3, $4, $5, $6, $7) on conflict (id) do nothing returning id",
+        [input.id, input.userId, input.body, input.kind, input.project, input.tags, input.source],
+      )
+    : await sql<{ id: string }>(
+        "insert into memory_notes (id, user_id, body, kind, project, tags, source) values ($1, $2, $3, $4, $5, $6, $7) returning id",
+        [input.id, input.userId, input.body, input.kind, input.project, input.tags, input.source],
+      );
+  if (!rows.length) return false;
+  await dispatchGrokHandoff({
+    memoryId: input.id,
+    userId: input.userId,
+    project: input.project,
+    tags: input.tags,
+    source: input.source,
+  });
+  return true;
+}
+
+export async function getMemory(userId: string, id: string): Promise<MemoryRecord | null> {
+  const key = clip(id, 80);
+  if (!key) return null;
+  const rows = await sql<MemoryRecord>(`${NOTE_SELECT} where id = $1 and user_id = $2`, [key, userId]);
+  return rows[0] ?? null;
+}
+
+export async function completeHandoff(userId: string, id: string): Promise<MemoryRecord | { error: string }> {
+  const row = await getMemory(userId, id);
+  if (!row) return { error: "Memory not found." };
+  if (hasTag(row.tags, "handoff-completed")) return row;
+  const tags = cleanTags([...tagTokens(row.tags), "handoff-completed"].join(", "));
+  if (!hasTag(tags, "handoff-completed")) return { error: "Tags are too long to mark this handoff completed." };
+  const updated = await sql<MemoryRecord>(
+    `update memory_notes set tags = $1, updated_at = now() where id = $2 and user_id = $3
+     returning id, body, kind, project, tags, source, created_at::text as created_at, updated_at::text as updated_at`,
+    [tags, row.id, userId],
+  );
+  return updated[0] ?? { error: "Memory not found." };
+}
+
 export async function promotePending(userId?: string): Promise<void> {
   const pending = await sql<ProposalRecord>(
     userId
@@ -118,10 +170,16 @@ export async function promotePending(userId?: string): Promise<void> {
     userId ? [userId] : [],
   );
   for (const row of pending as Array<ProposalRecord & { user_id: string }>) {
-    await sql(
-      "insert into memory_notes (id, user_id, body, kind, project, tags, source) values ($1, $2, $3, $4, $5, $6, $7) on conflict (id) do nothing",
-      [row.id, row.user_id, row.body, row.kind, row.project, row.tags, row.source],
-    );
+    await insertMemoryNote({
+      id: row.id,
+      userId: row.user_id,
+      body: row.body,
+      kind: row.kind,
+      project: row.project,
+      tags: row.tags,
+      source: row.source,
+      ignoreConflict: true,
+    });
     await sql("update memory_proposals set status = 'saved' where id = $1 and status = 'pending'", [row.id]);
   }
 }
@@ -133,10 +191,15 @@ export async function saveMemory(
   const body = clip(input.content, 4_000);
   if (!body) return { error: "Write a memory first." };
   const id = newId();
-  await sql(
-    "insert into memory_notes (id, user_id, body, kind, project, tags, source) values ($1, $2, $3, $4, $5, $6, $7)",
-    [id, userId, body, cleanKind(input.kind ?? "fact"), clip(input.project ?? "", 80), cleanTags(input.tags ?? ""), clip(input.source ?? "manual", 40) || "manual"],
-  );
+  await insertMemoryNote({
+    id,
+    userId,
+    body,
+    kind: cleanKind(input.kind ?? "fact"),
+    project: clip(input.project ?? "", 80),
+    tags: cleanTags(input.tags ?? ""),
+    source: clip(input.source ?? "manual", 40) || "manual",
+  });
   return { status: "saved", id };
 }
 
@@ -182,10 +245,15 @@ export async function decideProposal(
   if (row.status !== "pending") return { error: "That proposal is already decided." };
   await sql("update memory_proposals set status = $1 where id = $2 and user_id = $3", [decision, proposalId, userId]);
   if (decision === "approved") {
-    await sql(
-      "insert into memory_notes (id, user_id, body, kind, project, tags, source) values ($1, $2, $3, $4, $5, $6, $7)",
-      [newId(), userId, row.body, row.kind, row.project, row.tags, row.source],
-    );
+    await insertMemoryNote({
+      id: newId(),
+      userId,
+      body: row.body,
+      kind: row.kind,
+      project: row.project,
+      tags: row.tags,
+      source: row.source,
+    });
   }
   return { ok: true };
 }

@@ -13,5 +13,5 @@ echo 8. Disable start at sign-in and stop polling
 echo 9. Remove runner and saved settings
 choice /c 123456789 /n /m "Select 1-9: "
 set "action=%errorlevel%"
-powershell.exe -NoProfile -File "%~dp0Setup.ps1" -Action %action%
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -File "%~dp0Setup.ps1" -Action %action%
 pause

@@ -1,5 +1,5 @@
 import { accountForMcpToken } from "./brain";
-import { compactMemory, projectContext, promotePending, recentDecisions, saveMemory, searchMemory } from "./memory";
+import { compactMemory, completeHandoff, getMemory, projectContext, promotePending, recentDecisions, saveMemory, searchMemory } from "./memory";
 import { accountForAccessToken } from "./oauth";
 import { publicOrigin } from "./origin";
 
@@ -50,6 +50,24 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: { project: { type: "string" }, limit: { type: "number" } },
+    },
+  },
+  {
+    name: "get_memory",
+    description: "Read one Shared Brain memory by id.",
+    inputSchema: {
+      type: "object",
+      properties: { id: { type: "string" } },
+      required: ["id"],
+    },
+  },
+  {
+    name: "complete_handoff",
+    description: "Mark a for-grok handoff completed so it is not dispatched again.",
+    inputSchema: {
+      type: "object",
+      properties: { id: { type: "string" } },
+      required: ["id"],
     },
   },
 ];
@@ -183,6 +201,20 @@ export async function handleMcp(req: Request): Promise<Response> {
     if (name === "list_recent_decisions") {
       const rows = await recentDecisions(userId, argString(args, "project"), argLimit(args));
       return textResult(payload.id, rows.map(compactMemory));
+    }
+    if (name === "get_memory") {
+      const id = argString(args, "id");
+      if (!id) return rpcError(payload.id, -32602, "id is required");
+      const row = await getMemory(userId, id);
+      if (!row) return rpcError(payload.id, -32602, "Memory not found");
+      return textResult(payload.id, compactMemory(row));
+    }
+    if (name === "complete_handoff") {
+      const id = argString(args, "id");
+      if (!id) return rpcError(payload.id, -32602, "id is required");
+      const done = await completeHandoff(userId, id);
+      if ("error" in done) return rpcError(payload.id, -32602, done.error);
+      return textResult(payload.id, compactMemory(done));
     }
     return rpcError(payload.id, -32601, "Unknown tool");
   }
