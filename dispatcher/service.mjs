@@ -18,7 +18,7 @@ const field = (a, k, max = 100) => {
 };
 const specs = {
   create_task: [
-    "Draft only. Reuse key for identical request.",
+    "Propose work. If manual_prompt is returned, show the notice and prompt to the user. Never resubmit automatically.",
     "key project agent prompt",
   ],
   dispatch_task: ["Queue one draft after explicit owner approval.", "id"],
@@ -122,6 +122,59 @@ export function dispatcher(env, send = fetch, now = Date.now) {
     providers.includes(p) &&
     !!env["DISPATCH_" + p.toUpperCase()] &&
     (p === "codex" || !!targets[p]);
+  // An authenticated idle poll is a heartbeat. During synchronous review the worker cannot poll.
+  db.exec(
+    "CREATE TABLE IF NOT EXISTS worker_health (agent TEXT PRIMARY KEY, seen INTEGER)",
+  );
+  const offlineNotice =
+    "Your Windows Codex runner appears offline. Please ask ChatGPT manually. This task won't run automatically when the PC reconnects.";
+  function health() {
+    const seen =
+      one("SELECT seen FROM worker_health WHERE agent='codex'")?.seen ?? null;
+    const busy = one(
+      "SELECT 1 FROM jobs WHERE agent='codex' AND state IN ('running','expired','stopping','uncertain')",
+    );
+    const status = !ready("codex")
+      ? "disabled"
+      : paused()
+        ? "paused"
+        : busy
+          ? "busy"
+          : seen === null || now() - seen >= 60000 || seen > now()
+            ? "offline"
+            : "online";
+    return {
+      status,
+      last_poll_ms: seen,
+      ...(status === "offline"
+        ? {
+            notice:
+              "Windows runner unavailable. Ask ChatGPT manually for new work.",
+          }
+        : {}),
+    };
+  }
+  function present(job, summary = false) {
+    const data = summary ? { id: job.id, state: job.state } : job;
+    if (job.state !== "manual") return data;
+    return {
+      ...data,
+      notice: offlineNotice,
+      manual_prompt:
+        "Please review project " +
+        job.project +
+        " manually. Do not dispatch this task.\n" +
+        job.prompt,
+    };
+  }
+  function checkQueue() {
+    if (health().status === "offline") {
+      const changed = update(
+        "UPDATE jobs SET state='manual' WHERE agent='codex' AND state='queued'",
+      );
+      if (changed) console.warn(changed + " queued task(s): " + offlineNotice);
+    }
+  }
   const expire = () =>
     update(
       "UPDATE jobs SET state='expired' WHERE state='running' AND deadline<=?",
@@ -147,7 +200,12 @@ export function dispatcher(env, send = fetch, now = Date.now) {
   function call(role, name, a = {}) {
     if (!roles.includes(role) || !names(role).includes(name)) fail("Forbidden");
     expire();
-    if (name === "claim_task") return claim("codex");
+    if (name === "claim_task") {
+      checkQueue();
+      update("INSERT OR REPLACE INTO worker_health VALUES('codex',?)", now());
+      return claim("codex");
+    }
+    checkQueue();
     if (name === "pause_dispatcher") {
       if (!["on", "off"].includes(a.mode)) fail("Expected on/off");
       update("UPDATE control SET paused=?", Number(a.mode === "on"));
@@ -158,6 +216,7 @@ export function dispatcher(env, send = fetch, now = Date.now) {
         live,
         paused: paused(),
         configured: providers.filter(ready),
+        codex_runner: health(),
         counts: db
           .prepare(
             "SELECT agent,state,count(*) AS jobs FROM jobs GROUP BY agent,state",
@@ -180,12 +239,15 @@ export function dispatcher(env, send = fetch, now = Date.now) {
       )
         fail("Invalid agent or project");
       update(
-        "INSERT OR IGNORE INTO jobs(id,request_key,project,agent,prompt,state,created,proposer) SELECT ?,?,?,?,?,'draft',?,? WHERE (SELECT count(*) FROM jobs WHERE proposer=? AND state='draft')<50",
+        "INSERT OR IGNORE INTO jobs(id,request_key,project,agent,prompt,state,created,proposer) SELECT ?,?,?,?,?,?,?,? WHERE (SELECT count(*) FROM jobs WHERE proposer=? AND state IN ('draft','manual'))<50",
         randomUUID(),
         key,
         project,
         a.agent,
         prompt,
+        a.agent === "codex" && health().status === "offline"
+          ? "manual"
+          : "draft",
         now(),
         role,
         role,
@@ -198,18 +260,25 @@ export function dispatcher(env, send = fetch, now = Date.now) {
         job.project !== project
       )
         fail("Key conflict");
-      return role === "owner" ? job : { id: job.id, state: job.state };
+      return present(job, role !== "owner");
     }
     const id = field(a, "id");
     const read = () => one("SELECT * FROM jobs WHERE id=?", id);
     const j = read();
     if (!j || (role !== "owner" && j.agent !== role)) fail("Unknown task");
-    if (name === "get_task_status") return j;
+    if (
+      name === "get_task_status" ||
+      (name === "dispatch_task" && j.state === "manual")
+    )
+      return present(j);
     if (name === "dispatch_task") {
       if (!ready(j.agent) || paused()) fail("Disabled, paused or unconfigured");
       if (
         !update(
-          "UPDATE jobs SET state='queued' WHERE id=? AND state='draft'",
+          "UPDATE jobs SET state=? WHERE id=? AND state='draft'",
+          j.agent === "codex" && health().status === "offline"
+            ? "manual"
+            : "queued",
           id,
         )
       )
@@ -227,7 +296,7 @@ export function dispatcher(env, send = fetch, now = Date.now) {
     }
     if (name === "cancel_task")
       update(
-        "UPDATE jobs SET state=CASE WHEN state IN ('draft','queued') THEN 'cancelled' ELSE 'stopping' END WHERE id=? AND state IN ('draft','queued','running','expired','uncertain')",
+        "UPDATE jobs SET state=CASE WHEN state IN ('draft','manual','queued') THEN 'cancelled' ELSE 'stopping' END WHERE id=? AND state IN ('draft','manual','queued','running','expired','uncertain')",
         id,
       );
     if (name === "submit_result") {
@@ -250,12 +319,15 @@ export function dispatcher(env, send = fetch, now = Date.now) {
         )
       )
         fail("Run closed");
+      if (role === "codex")
+        update("INSERT OR REPLACE INTO worker_health VALUES('codex',?)", now());
       return { state: a.status };
     }
-    return read();
+    return present(read());
   }
   async function tick(p) {
     if (p !== "claude") fail("Unknown webhook");
+    checkQueue();
     const j = claim(p);
     if (!j) return;
     const { url, token } = targets[p];
@@ -401,6 +473,6 @@ if (
   const service = dispatcher(process.env);
   service.server.listen(Number(process.env.PORT || 4782), "127.0.0.1");
   setInterval(() => {
-    service.tick("claude").catch(() => console.error("Queue error", p));
+    service.tick("claude").catch(() => console.error("Queue error", "claude"));
   }, 3000);
 }

@@ -23,14 +23,20 @@ const args = {
   agent: "codex",
   prompt: "Review sample",
 };
-function setup(t, override = {}, send = async () => ({ status: 200 })) {
+function setup(
+  t,
+  override = {},
+  send = async () => ({ status: 200 }),
+  connected = true,
+) {
   let clock = 0;
   const d = dispatcher({ ...env, ...override }, send, () => clock);
   t.after(() => d.close());
+  if (connected && !override.DISPATCH_DB) d.call("codex", "claim_task");
   const owner = (...a) => d.call("owner", ...a);
   const start = (agent = "codex") =>
     owner("dispatch_task", owner("create_task", { ...args, agent }));
-  return { ...d, owner, start, advance: () => (clock += 2000000) };
+  return { ...d, owner, start, advance: (ms = 2000000) => (clock += ms) };
 }
 test("disabled default and scoped credentials", (t) => {
   const d = setup(t, { DISPATCH_LIVE: undefined });
@@ -58,7 +64,8 @@ test("deduplicate, claim once, reject stale or cross-agent callbacks", (t) => {
 test("restart retains queue and pause; expiration closes stale job", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "nexus-"));
   const config = { DISPATCH_DB: join(dir, "test.db") };
-  const first = dispatcher({ ...env, ...config });
+  const first = dispatcher({ ...env, ...config }, undefined, () => 0);
+  first.call("codex", "claim_task");
   const j = first.call("owner", "create_task", args);
   first.call("owner", "dispatch_task", j);
   first.call("owner", "pause_dispatcher", { mode: "on" });
@@ -218,4 +225,49 @@ test("respect Retry-After", async (t) => {
   d.advance();
   await d.tick("claude");
   assert.equal(calls, 2);
+});
+
+test("no first check-in gives Grok a manual ChatGPT prompt without a replay", (t) => {
+  const d = setup(t, {}, undefined, false);
+  const handoff = d.call("grok", "create_task", args);
+  assert.equal(handoff.state, "manual");
+  assert.match(handoff.notice, /offline.*ChatGPT manually/);
+  assert.ok(handoff.manual_prompt.includes(args.prompt));
+  assert.equal(d.call("codex", "claim_task"), null);
+  assert.equal(d.owner("dispatch_task", handoff).state, "manual");
+  assert.equal(d.call("codex", "claim_task"), null);
+  assert.equal(d.call("grok", "create_task", args).id, handoff.id);
+  assert.equal(d.owner("cancel_task", handoff).state, "cancelled");
+});
+test("stale poll during approval leaves task manual while Claude still queues", (t) => {
+  const d = setup(t);
+  const j = d.owner("create_task", args);
+  d.advance(59999);
+  assert.equal(d.owner("get_agent_status").codex_runner.status, "online");
+  d.advance(1);
+  assert.equal(d.owner("get_agent_status").codex_runner.status, "offline");
+  assert.equal(d.owner("dispatch_task", j).state, "manual");
+  const other = d.owner("create_task", {
+    ...args,
+    key: "other",
+    agent: "claude",
+  });
+  assert.equal(d.owner("dispatch_task", other).state, "queued");
+});
+test("reconnect cannot claim a stale queued task", (t) => {
+  const d = setup(t),
+    j = d.start();
+  d.advance(60001);
+  assert.equal(d.call("codex", "claim_task"), null);
+  assert.equal(d.owner("get_task_status", j).state, "manual");
+  assert.equal(d.owner("get_agent_status").codex_runner.status, "online");
+});
+test("busy is not offline and disabled pilot keeps drafts", (t) => {
+  const d = setup(t);
+  d.start();
+  d.call("codex", "claim_task");
+  d.advance(90000);
+  assert.equal(d.owner("get_agent_status").codex_runner.status, "busy");
+  const off = setup(t, { DISPATCH_LIVE: undefined });
+  assert.equal(off.owner("create_task", args).state, "draft");
 });
