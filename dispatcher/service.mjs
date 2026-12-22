@@ -5,8 +5,8 @@ import { pathToFileURL } from "node:url";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-const providers = ["grok", "claude", "codex"];
-const roles = ["owner", ...providers];
+const providers = ["claude", "codex"];
+const roles = ["owner", "grok", ...providers];
 const fail = (message) => {
   throw new RangeError(message);
 };
@@ -27,6 +27,10 @@ const specs = {
   cancel_task: ["Cancel locally. Remote runs may continue.", "id"],
   pause_dispatcher: ["Block new starts. Use on or off.", "mode"],
   get_agent_status: ["Configuration, pause and counts, not billing.", ""],
+  confirm_stopped: [
+    "Release only after confirming the remote run stopped.",
+    "id run",
+  ],
   submit_result: [
     "Report completed or failed for your assigned run.",
     "id run status result",
@@ -34,7 +38,11 @@ const specs = {
   claim_task: ["Claim oldest queued Codex job.", ""],
 };
 function names(role) {
-  if (role === "owner") return Object.keys(specs).slice(0, 7);
+  if (role === "owner")
+    return Object.keys(specs).filter(
+      (n) => !["claim_task", "submit_result"].includes(n),
+    );
+  if (role === "grok") return ["create_task"];
   return [
     "create_task",
     "get_task_status",
@@ -73,7 +81,7 @@ export function dispatcher(env, send = fetch, now = Date.now) {
   }
   const live = env.DISPATCH_LIVE === "yes";
   const targets = {};
-  for (const p of ["claude", "grok"]) {
+  for (const p of ["claude"]) {
     const url = env[p.toUpperCase() + "_URL"],
       token = env[p.toUpperCase() + "_TOKEN"];
     if (!url || !token) continue;
@@ -98,11 +106,20 @@ export function dispatcher(env, send = fetch, now = Date.now) {
     CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, request_key TEXT UNIQUE,
       project TEXT,agent TEXT,prompt TEXT,state TEXT,created INTEGER,
       run TEXT,deadline INTEGER,attempts INTEGER DEFAULT 0,due INTEGER DEFAULT 0,result TEXT);`);
+  const columns = db.prepare("PRAGMA table_info(jobs)").all();
+  for (const key of ["proposer", "session_id", "session_url"]) {
+    if (!columns.some((c) => c.name === key))
+      db.exec("ALTER TABLE jobs ADD COLUMN " + key + " TEXT");
+  }
+  db.exec(
+    "UPDATE jobs SET proposer=substr(request_key,1,instr(request_key,'/')-1) WHERE proposer IS NULL",
+  );
   const one = (s, ...args) => db.prepare(s).get(...args);
   const update = (s, ...args) => db.prepare(s).run(...args).changes;
   const paused = () => !!one("SELECT paused FROM control").paused;
   const ready = (p) =>
     live &&
+    providers.includes(p) &&
     !!env["DISPATCH_" + p.toUpperCase()] &&
     (p === "codex" || !!targets[p]);
   const expire = () =>
@@ -117,7 +134,7 @@ export function dispatcher(env, send = fetch, now = Date.now) {
       one(
         `UPDATE jobs SET state='running',run=?,deadline=?,attempts=attempts+1
       WHERE id=(SELECT id FROM jobs WHERE state='queued' AND agent=? AND due<=?
-      ORDER BY rowid LIMIT 1) AND NOT EXISTS(SELECT 1 FROM jobs WHERE agent=? AND state='running')
+      ORDER BY rowid LIMIT 1) AND NOT EXISTS(SELECT 1 FROM jobs WHERE agent=? AND state IN ('running','expired','stopping','uncertain'))
       RETURNING *`,
         randomUUID(),
         now() + 1800000,
@@ -150,7 +167,7 @@ export function dispatcher(env, send = fetch, now = Date.now) {
     if (name === "list_tasks")
       return db
         .prepare(
-          "SELECT id,project,agent,state,created,attempts FROM jobs ORDER BY rowid DESC LIMIT 50",
+          "SELECT id,project,agent,proposer,state,created,attempts FROM jobs ORDER BY rowid DESC LIMIT 50",
         )
         .all();
     if (name === "create_task") {
@@ -163,15 +180,18 @@ export function dispatcher(env, send = fetch, now = Date.now) {
       )
         fail("Invalid agent or project");
       update(
-        "INSERT OR IGNORE INTO jobs(id,request_key,project,agent,prompt,state,created) VALUES(?,?,?,?,?,'draft',?)",
+        "INSERT OR IGNORE INTO jobs(id,request_key,project,agent,prompt,state,created,proposer) SELECT ?,?,?,?,?,'draft',?,? WHERE (SELECT count(*) FROM jobs WHERE proposer=? AND state='draft')<50",
         randomUUID(),
         key,
         project,
         a.agent,
         prompt,
         now(),
+        role,
+        role,
       );
       const job = one("SELECT * FROM jobs WHERE request_key=?", key);
+      if (!job) fail("Draft limit reached");
       if (
         job.prompt !== prompt ||
         job.agent !== a.agent ||
@@ -195,9 +215,19 @@ export function dispatcher(env, send = fetch, now = Date.now) {
       )
         fail("Already handled");
     }
+    if (name === "confirm_stopped") {
+      if (
+        !update(
+          "UPDATE jobs SET state='cancelled' WHERE id=? AND run=? AND state IN ('stopping','expired','uncertain')",
+          id,
+          field(a, "run"),
+        )
+      )
+        fail("Run closed");
+    }
     if (name === "cancel_task")
       update(
-        "UPDATE jobs SET state='cancelled' WHERE id=? AND state IN ('draft','queued','running')",
+        "UPDATE jobs SET state=CASE WHEN state IN ('draft','queued') THEN 'cancelled' ELSE 'stopping' END WHERE id=? AND state IN ('draft','queued','running','expired','uncertain')",
         id,
       );
     if (name === "submit_result") {
@@ -212,7 +242,7 @@ export function dispatcher(env, send = fetch, now = Date.now) {
         return { state: j.state };
       if (
         !update(
-          "UPDATE jobs SET state=?,result=? WHERE id=? AND run=? AND state='running'",
+          "UPDATE jobs SET state=?,result=? WHERE id=? AND run=? AND state IN ('running','expired','stopping','uncertain')",
           a.status,
           result,
           id,
@@ -225,7 +255,7 @@ export function dispatcher(env, send = fetch, now = Date.now) {
     return read();
   }
   async function tick(p) {
-    if (!["grok", "claude"].includes(p)) fail("Unknown webhook");
+    if (p !== "claude") fail("Unknown webhook");
     const j = claim(p);
     if (!j) return;
     const { url, token } = targets[p];
@@ -244,7 +274,8 @@ export function dispatcher(env, send = fetch, now = Date.now) {
         "anthropic-beta": "experimental-cc-routine-2026-04-01",
         "anthropic-version": "2023-06-01",
       });
-    let status;
+    let status,
+      delay = 0;
     try {
       const response = await send(url, {
         method: "POST",
@@ -256,16 +287,37 @@ export function dispatcher(env, send = fetch, now = Date.now) {
         ),
       });
       status = response.status;
+      if (status >= 200 && status < 300) {
+        const info = await response.json();
+        update(
+          "UPDATE jobs SET session_id=?, session_url=? WHERE id=? AND run=?",
+          field(info, "claude_code_session_id", 512),
+          field(info, "claude_code_session_url", 2048),
+          j.id,
+          j.run,
+        );
+        return;
+      }
+      const hint = response.headers?.get("retry-after");
+      if (hint)
+        delay = /^\d+$/.test(hint)
+          ? Number(hint) * 1000
+          : Date.parse(hint) - now();
+      if (!Number.isFinite(delay)) delay = 0;
     } catch {
       status = 0;
     }
-    if (status >= 200 && status < 300) return;
+
     // Only retry a known rejection. An ambiguous delivery could already be spending quota.
     const retry = status === 429 && j.attempts < 3;
     update(
       "UPDATE jobs SET state=?,due=?,result=? WHERE id=? AND run=? AND state='running'",
-      retry ? "queued" : "failed",
-      now() + 60000 * j.attempts,
+      retry
+        ? "queued"
+        : !status || status >= 500 || status === 408
+          ? "uncertain"
+          : "failed",
+      now() + Math.max(delay, 60000 * j.attempts),
       retry
         ? null
         : "Check remote history before retry. HTTP " + (status || "unknown"),
@@ -349,7 +401,6 @@ if (
   const service = dispatcher(process.env);
   service.server.listen(Number(process.env.PORT || 4782), "127.0.0.1");
   setInterval(() => {
-    for (const p of ["grok", "claude"])
-      service.tick(p).catch(() => console.error("Queue error", p));
+    service.tick("claude").catch(() => console.error("Queue error", p));
   }, 3000);
 }

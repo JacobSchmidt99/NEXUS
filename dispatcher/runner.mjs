@@ -43,6 +43,19 @@ export function review(prompt, env = process.env, spawn = spawnSync) {
   if (r.status !== 0 || !r.stdout.trim()) throw Error("Review failed");
   return r.stdout.trim().slice(0, 18000);
 }
+export function decodeReply(body, name) {
+  if (body.error) {
+    if (
+      name === "submit_result" &&
+      ["Run closed", "Invalid run", "Unknown task"].includes(body.error.message)
+    ) {
+      console.error("Result rejected for closed or stale run");
+      return null;
+    }
+    throw Error("Dispatcher rejected request");
+  }
+  return JSON.parse(body.result.content[0].text);
+}
 export async function worker(env) {
   const url = new URL(env.DISPATCH_URL);
   if (
@@ -69,7 +82,7 @@ export async function worker(env) {
       }),
     });
     const body = await r.json();
-    return JSON.parse(body.result.content[0].text);
+    return decodeReply(body, name);
   }
   let pending;
   for (;;) {

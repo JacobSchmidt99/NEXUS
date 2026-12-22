@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { dispatcher } from "./service.mjs";
-import { review } from "./runner.mjs";
+import { review, decodeReply } from "./runner.mjs";
 const env = {
   DISPATCH_DB: ":memory:",
   DISPATCH_LIVE: "yes",
@@ -71,15 +71,22 @@ test("restart retains queue and pause; expiration closes stale job", (t) => {
   assert.equal(d.owner("get_task_status", j).state, "expired");
   t.after(() => rmSync(dir, { recursive: true }));
 });
-for (const agent of ["grok", "claude"])
+for (const agent of ["claude"])
   test(agent + " accepts then reports separately", async (t) => {
     let request;
     const d = setup(t, {}, async (url, opts) => {
       request = opts;
-      return { status: 200 };
+      return {
+        status: 200,
+        json: async () => ({
+          claude_code_session_id: "session",
+          claude_code_session_url: "https://example.invalid/session",
+        }),
+      };
     });
     const j = d.start(agent);
     await d.tick(agent);
+    assert.equal(d.owner("get_task_status", j).session_id, "session");
     let body = JSON.parse(request.body);
     if (agent === "claude") body = JSON.parse(body.text);
     assert.equal(body.id, j.id);
@@ -97,15 +104,15 @@ test("retry 429 only, never replay ambiguous sends", async (t) => {
     if (++calls === 1) return { status: 429 };
     throw Error();
   });
-  const j = d.start("grok");
-  await d.tick("grok");
-  await d.tick("grok");
+  const j = d.start("claude");
+  await d.tick("claude");
+  await d.tick("claude");
   assert.equal(calls, 1);
   d.advance();
-  await d.tick("grok");
-  await d.tick("grok");
+  await d.tick("claude");
+  await d.tick("claude");
   assert.equal(calls, 2);
-  assert.equal(d.owner("get_task_status", j).state, "failed");
+  assert.equal(d.owner("get_task_status", j).state, "uncertain");
 });
 test("MCP transport requires token and supports cancellation", async (t) => {
   const d = setup(t);
@@ -152,4 +159,63 @@ test("agent can suggest another provider without activating it", (t) => {
   assert.equal(d.call("codex", "claim_task"), null);
   d.owner("dispatch_task", draft);
   assert.equal(d.call("codex", "claim_task").id, draft.id);
+});
+test("Grok is only a proposer even with legacy secrets", async (t) => {
+  const d = setup(t);
+  assert.throws(() => d.start("grok"));
+  await assert.rejects(d.tick("grok"));
+  assert.deepEqual(d.owner("get_agent_status").configured, ["claude", "codex"]);
+  for (let i = 0; i < 50; i++)
+    d.call("grok", "create_task", { ...args, key: String(i) });
+  assert.throws(() => d.call("grok", "create_task", args), /limit/);
+  assert.equal(d.owner("list_tasks")[0].proposer, "grok");
+});
+for (const cancel of [true, false])
+  test("hold provider slot after " + (cancel ? "cancel" : "expiry"), (t) => {
+    const d = setup(t);
+    d.start();
+    const j = d.call("codex", "claim_task");
+    d.owner("dispatch_task", d.owner("create_task", { ...args, key: "next" }));
+    if (cancel) d.owner("cancel_task", j);
+    else d.advance();
+    assert.equal(d.call("codex", "claim_task"), null);
+    if (cancel) {
+      assert.throws(() => d.call("codex", "confirm_stopped", j));
+      d.owner("confirm_stopped", j);
+    } else {
+      d.call("codex", "submit_result", {
+        ...j,
+        result: "late",
+        status: "completed",
+      });
+      assert.equal(d.owner("get_task_status", j).result, "late");
+    }
+    assert.ok(d.call("codex", "claim_task"));
+  });
+test("closed result clears pending while temporary errors retry", () => {
+  assert.equal(
+    decodeReply({ error: { message: "Run closed" } }, "submit_result"),
+    null,
+  );
+  assert.throws(() =>
+    decodeReply(
+      { error: { message: "database unavailable" } },
+      "submit_result",
+    ),
+  );
+});
+test("respect Retry-After", async (t) => {
+  let calls = 0;
+  const d = setup(t, {}, async () => {
+    calls++;
+    return { status: 429, headers: new Headers({ "retry-after": "3600" }) };
+  });
+  d.start("claude");
+  await d.tick("claude");
+  d.advance();
+  await d.tick("claude");
+  assert.equal(calls, 1);
+  d.advance();
+  await d.tick("claude");
+  assert.equal(calls, 2);
 });
