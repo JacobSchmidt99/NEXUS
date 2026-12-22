@@ -1722,7 +1722,7 @@ describe("nexus", { concurrency: 1 }, () => {
     assert.equal("id" in failed, true);
     const failedId = "id" in failed ? failed.id : "";
     const failedRow = await sql<{ status: string }>("select status from grok_handoff_dispatches where memory_id = $1", [failedId]);
-    assert.equal(failedRow[0]?.status, "failed");
+    assert.equal(failedRow[0]?.status, "uncertain");
     const stillThere = await getMemory(userId, failedId);
     assert.equal(stillThere?.body, "Still saved");
 
@@ -1755,10 +1755,20 @@ describe("nexus", { concurrency: 1 }, () => {
     assert.equal("tags" in marked && hasTag(marked.tags, "handoff-completed"), true);
     const stolen = await completeHandoff(otherId, memoryId);
     assert.equal("error" in stolen, true);
+    const before = calls.length;
+    const attempts = await Promise.all(Array.from({length:5},()=>saveMemory(userId,{...sample,content:"same request"})));
+    assert.equal(calls.length, before+1);
+    assert.equal(attempts.filter(a => "handoff" in a && a.handoff?.status==="duplicate").length,4);
+    process.env.GROK_HANDOFF_PAUSED="yes";
+    const paused = await saveMemory(userId,sample);
+    assert.ok("handoff" in paused && paused.handoff?.manual_prompt);
+    delete process.env.GROK_HANDOFF_PAUSED;
     await sql("update grok_handoff_budget set used=10, window_start=now()+interval '1 minute' where user_id=$1", [userId]);
     const limited = await saveMemory(userId, sample);
     assert.ok("id" in limited);
     const rows = await sql<{status:string}>("select status from grok_handoff_dispatches where memory_id=$1", [limited.id]);
     assert.equal(rows[0]?.status, "limited");
+    await sql("update users set password_hash='reset-for-test' where id=$1", [userId]);
+    assert.equal((await sql("select id from mcp_tokens where user_id=$1 and revoked_at is null", [userId])).length,0);
   });
 });

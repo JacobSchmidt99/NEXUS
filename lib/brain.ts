@@ -178,7 +178,8 @@ export async function decideProposal(
   const row = rows[0];
   if (!row) return { error: "Proposal not found." };
   if (row.status !== "pending") return { error: "That proposal is already decided." };
-  await sql("update memory_proposals set status = $1 where id = $2 and user_id = $3", [decision, proposalId, userId]);
+  const claimed = await sql("update memory_proposals set status = $1 where id = $2 and user_id = $3 and status='pending' returning id", [decision, proposalId, userId]);
+  if (!claimed.length) return { error: "That proposal is already decided." };
   if (decision === "approved") {
     await insertMemoryNote({
       id: newId(),

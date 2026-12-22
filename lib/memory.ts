@@ -120,6 +120,7 @@ export async function insertMemoryNote(input: {
   tags: string;
   source: string;
   ignoreConflict?: boolean;
+  onDelivery?: (value: Awaited<ReturnType<typeof dispatchGrokHandoff>>) => void;
 }): Promise<boolean> {
   const rows = input.ignoreConflict
     ? await sql<{ id: string }>(
@@ -131,13 +132,15 @@ export async function insertMemoryNote(input: {
         [input.id, input.userId, input.body, input.kind, input.project, input.tags, input.source],
       );
   if (!rows.length) return false;
-  await dispatchGrokHandoff({
+  const delivery = await dispatchGrokHandoff({
+    body: input.body,
     memoryId: input.id,
     userId: input.userId,
     project: input.project,
     tags: input.tags,
     source: input.source,
   });
+  input.onDelivery?.(delivery);
   return true;
 }
 
@@ -187,11 +190,13 @@ export async function promotePending(userId?: string): Promise<void> {
 export async function saveMemory(
   userId: string,
   input: { content: string; kind?: string; project?: string; tags?: string; source?: string },
-): Promise<{ status: "saved"; id: string } | { error: string }> {
+): Promise<{ status: "saved"; id: string; handoff?: Awaited<ReturnType<typeof dispatchGrokHandoff>> } | { error: string }> {
   const body = clip(input.content, 4_000);
   if (!body) return { error: "Write a memory first." };
   const id = newId();
+  let handoff: Awaited<ReturnType<typeof dispatchGrokHandoff>>;
   await insertMemoryNote({
+    onDelivery: value => { handoff = value; },
     id,
     userId,
     body,
@@ -200,7 +205,7 @@ export async function saveMemory(
     tags: cleanTags(input.tags ?? ""),
     source: clip(input.source ?? "manual", 40) || "manual",
   });
-  return { status: "saved", id };
+  return { status: "saved", id, ...(handoff ? { handoff } : {}) };
 }
 
 export async function updateNote(
@@ -243,7 +248,8 @@ export async function decideProposal(
   const row = rows[0];
   if (!row) return { error: "Proposal not found." };
   if (row.status !== "pending") return { error: "That proposal is already decided." };
-  await sql("update memory_proposals set status = $1 where id = $2 and user_id = $3", [decision, proposalId, userId]);
+  const claimed = await sql("update memory_proposals set status = $1 where id = $2 and user_id = $3 and status='pending' returning id", [decision, proposalId, userId]);
+  if (!claimed.length) return { error: "That proposal is already decided." };
   if (decision === "approved") {
     await insertMemoryNote({
       id: newId(),
