@@ -1,5 +1,5 @@
 import { accountForMcpToken } from "./brain";
-import { compactMemory, completeHandoff, getMemory, projectContext, promotePending, recentDecisions, saveMemory, searchMemory } from "./memory";
+import { MAX_NOTE, previewMemory, compactMemory, completeHandoff, getMemory, projectContext, promotePending, recentDecisions, saveMemory, searchMemory } from "./memory";
 import { accountForAccessToken } from "./oauth";
 import { publicOrigin } from "./origin";
 
@@ -8,7 +8,7 @@ type Rpc = { jsonrpc?: unknown; id?: unknown; method?: unknown; params?: unknown
 const TOOLS = [
   {
     name: "search_memory",
-    description: "Search Shared Brain memories. Writes are live immediately.",
+    description: "Search Shared Brain previews. Use query id:<ID> for a complete note.",
     inputSchema: {
       type: "object",
       properties: {
@@ -31,11 +31,11 @@ const TOOLS = [
   },
   {
     name: "save_memory",
-    description: "Save a fact, preference, or decision. The write is live immediately.",
+    description: "Save immediately. Lead with outcome, blocker, next owner and revision. Aim for 1,200 characters. Up to 24,000 stored. Split longer notes into numbered parts, routing only the final summary.",
     inputSchema: {
       type: "object",
       properties: {
-        content: { type: "string" },
+        content: { type: "string", maxLength: MAX_NOTE },
         kind: { type: "string" },
         project: { type: "string" },
         tags: { type: "string" },
@@ -54,7 +54,7 @@ const TOOLS = [
   },
   {
     name: "get_memory",
-    description: "Read one Shared Brain memory by id.",
+    description: "Read the full note by id, including text omitted from previews.",
     inputSchema: {
       type: "object",
       properties: { id: { type: "string" } },
@@ -171,8 +171,18 @@ export async function handleMcp(req: Request): Promise<Response> {
     const name = typeof params.name === "string" ? params.name : "";
     const args = params.arguments && typeof params.arguments === "object" ? (params.arguments as Record<string, unknown>) : {};
     if (name === "search_memory") {
+      const exact = /^id:([A-Za-z0-9_-]{1,80})$/.exec(argString(args, "query").trim());
+      if (exact) {
+        const row = await getMemory(userId, exact[1]!);
+        const project = argString(args, "project");
+        const source = argString(args, "source");
+        if (!row || (project && row.project !== project) || (source && row.source !== source)) {
+          return textResult(payload.id, []);
+        }
+        return textResult(payload.id, [compactMemory(row)]);
+      }
       const rows = await searchMemory(userId, argString(args, "query"), argString(args, "project"), argString(args, "source"), argLimit(args));
-      return textResult(payload.id, rows.map(compactMemory));
+      return textResult(payload.id, rows.map(previewMemory));
     }
     if (name === "get_project_context") {
       const project = argString(args, "project");
@@ -180,8 +190,8 @@ export async function handleMcp(req: Request): Promise<Response> {
       const context = await projectContext(userId, project, argLimit(args));
       return textResult(payload.id, {
         project: context.project,
-        facts: context.facts.map(compactMemory),
-        decisions: context.decisions.map(compactMemory),
+        facts: context.facts.map(previewMemory),
+        decisions: context.decisions.map(previewMemory),
       });
     }
     if (name === "save_memory") {
@@ -200,7 +210,7 @@ export async function handleMcp(req: Request): Promise<Response> {
     }
     if (name === "list_recent_decisions") {
       const rows = await recentDecisions(userId, argString(args, "project"), argLimit(args));
-      return textResult(payload.id, rows.map(compactMemory));
+      return textResult(payload.id, rows.map(previewMemory));
     }
     if (name === "get_memory") {
       const id = argString(args, "id");

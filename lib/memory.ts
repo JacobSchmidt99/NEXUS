@@ -2,6 +2,10 @@ import { randomBytes } from "node:crypto";
 import { sql } from "./db";
 import { dispatchGrokHandoff, hasTag, tagTokens } from "./grok-handoff";
 
+export const MAX_NOTE = 24_000;
+export const NOTE_TOO_LONG = "Note exceeds 24,000 characters. Split into linked parts. Nothing was saved.";
+export function tooLong(text: string) { return Array.from(text.trim()).length > MAX_NOTE; }
+
 export const MEMORY_KINDS = ["fact", "preference", "decision"] as const;
 export type MemoryKind = (typeof MEMORY_KINDS)[number];
 
@@ -191,8 +195,9 @@ export async function saveMemory(
   userId: string,
   input: { content: string; kind?: string; project?: string; tags?: string; source?: string },
 ): Promise<{ status: "saved"; id: string; handoff?: Awaited<ReturnType<typeof dispatchGrokHandoff>> } | { error: string }> {
-  const body = clip(input.content, 4_000);
+  const body = input.content.trim();
   if (!body) return { error: "Write a memory first." };
+  if (tooLong(body)) return { error: NOTE_TOO_LONG };
   const id = newId();
   let handoff: Awaited<ReturnType<typeof dispatchGrokHandoff>>;
   await insertMemoryNote({
@@ -213,8 +218,8 @@ export async function updateNote(
   id: string,
   input: { content: string; kind?: string; project?: string; tags?: string },
 ): Promise<boolean> {
-  const body = clip(input.content, 4_000);
-  if (!body) return false;
+  const body = input.content.trim();
+  if (!body || tooLong(body)) return false;
   const rows = await sql<{ id: string }>(
     "update memory_notes set body = $1, kind = $2, project = $3, tags = $4, updated_at = now() where id = $5 and user_id = $6 returning id",
     [body, cleanKind(input.kind ?? "fact"), clip(input.project ?? "", 80), cleanTags(input.tags ?? ""), id, userId],
@@ -227,8 +232,8 @@ export async function updateProposal(
   id: string,
   input: { content: string; kind?: string; project?: string; tags?: string },
 ): Promise<boolean> {
-  const body = clip(input.content, 4_000);
-  if (!body) return false;
+  const body = input.content.trim();
+  if (!body || tooLong(body)) return false;
   const rows = await sql<{ id: string }>(
     "update memory_proposals set body = $1, kind = $2, project = $3, tags = $4 where id = $5 and user_id = $6 and status = 'pending' returning id",
     [body, cleanKind(input.kind ?? "fact"), clip(input.project ?? "", 80), cleanTags(input.tags ?? ""), id, userId],
@@ -271,4 +276,12 @@ export async function deleteNote(userId: string, noteId: string): Promise<boolea
 
 export function compactMemory(row: MemoryRecord): { id: string; kind: string; project: string; source: string; tags: string; text: string } {
   return { id: row.id, kind: row.kind, project: row.project, source: row.source, tags: row.tags, text: row.body };
+}
+
+export function previewMemory(row: MemoryRecord) {
+  const full = compactMemory(row);
+  const chars = Array.from(full.text);
+  if (chars.length <= 1200) return full;
+  return { ...full, text: chars.slice(0,1200).join(""), preview: true,
+    characters: chars.length, read_full: "get_memory", memory_id: row.id, search_full: "id:" + row.id };
 }

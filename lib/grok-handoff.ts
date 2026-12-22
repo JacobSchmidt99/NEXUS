@@ -47,7 +47,9 @@ export async function dispatchGrokHandoff(input: {
         : "Ask Grok manually to review NEXUS memory " + input.memoryId,
     }),
   });
+  let release: undefined | (() => Promise<unknown>);
   async function finish(status: string) {
+    if (status === "limited" || status === "failed") await release?.();
     await sql("update grok_handoff_dispatches set status=$1,updated_at=now() where memory_id=$2", [status,input.memoryId]);
     return report(status);
   }
@@ -66,11 +68,12 @@ export async function dispatchGrokHandoff(input: {
     if (endpoint.protocol !== "https:" || endpoint.username || endpoint.password) return await finish("invalid_url");
     const fingerprint = createHash("sha256").update(JSON.stringify([project,input.body.trim()])).digest("hex");
     await sql("delete from grok_recent where owner_id=$1 and claimed_at < now()-interval '1 day'",[owner]);
-    const unique = await sql(
+    const unique = await sql<{ claim: string }>(
       `insert into grok_recent as r(owner_id,fingerprint) values($1,$2)
        on conflict(owner_id,fingerprint) do update set claimed_at=now()
-       where r.claimed_at <= now()-interval '60 seconds' returning fingerprint`, [owner,fingerprint]);
+       where r.claimed_at <= now()-interval '60 seconds' returning claimed_at::text as claim`, [owner,fingerprint]);
     if (!unique.length) return await finish("duplicate");
+    release = () => sql("delete from grok_recent where owner_id=$1 and fingerprint=$2 and claimed_at=$3::timestamptz", [owner,fingerprint,unique[0].claim]);
       const budget = await sql(
         `insert into grok_handoff_budget as b (user_id, window_start, used)
          values ($1, date_trunc('minute', now()), 1)

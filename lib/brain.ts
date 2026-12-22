@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { sql } from "./db";
-import { insertMemoryNote } from "./memory";
+import { insertMemoryNote, tooLong, NOTE_TOO_LONG } from "./memory";
 import { open, seal } from "./session";
 import { PROVIDERS, isProvider, type ProviderId, type SessionData } from "./types";
 
@@ -147,7 +147,8 @@ export async function listProposals(userId: string): Promise<MemoryProposal[]> {
 }
 
 export async function proposeMemory(userId: string, body: string, source: string): Promise<MemoryProposal | { error: string }> {
-  const clean = clip(body, 4_000);
+  if (tooLong(body)) return { error: NOTE_TOO_LONG };
+  const clean = body.trim();
   if (!clean) return { error: "Write a memory note first." };
   const row = {
     id: newId(),
@@ -171,8 +172,8 @@ export async function decideProposal(
   proposalId: string,
   decision: "approved" | "rejected",
 ): Promise<{ ok: true } | { error: string }> {
-  const rows = await sql<{ id: string; body: string; tags: string; source: string; status: string }>(
-    "select id, body, tags, source, status from memory_proposals where id = $1 and user_id = $2",
+  const rows = await sql<{ id: string; body: string; project: string; tags: string; source: string; status: string }>(
+    "select id, body, project, tags, source, status from memory_proposals where id = $1 and user_id = $2",
     [proposalId, userId],
   );
   const row = rows[0];
@@ -186,7 +187,7 @@ export async function decideProposal(
       userId,
       body: row.body,
       kind: "fact",
-      project: "",
+      project: row.project,
       tags: row.tags,
       source: row.source,
     });

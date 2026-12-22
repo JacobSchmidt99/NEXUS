@@ -126,7 +126,8 @@ export function BrainExplorer() {
                   <form
                     onSubmit={(event) => {
                       event.preventDefault();
-                      void brainAction({ action: "update-note", id: note.id, ...draft }).then(() => {
+                      void brainAction({ action: "update-note", id: note.id, ...draft }).then((result) => {
+                        if (!result.okHttp) { window.alert(String(result.error || "Update failed.")); return; }
                         setEditing(null);
                         return refresh();
                       });
@@ -214,7 +215,7 @@ export function MemoryModal({ open, onClose }: { open: boolean; onClose: () => v
           event.preventDefault();
           if (!draft.content.trim()) return;
           void brainAction({ action: "save", ...draft }).then((response) => {
-            if (!response.okHttp) { setDelivery("Could not save memory."); return; }
+            if (!response.okHttp) { setDelivery(String(response.error || "Could not save memory.")); return; }
             const handoff = response.handoff as {status:string; manual_prompt?:string} | undefined;
             if (handoff?.manual_prompt) {
               setDraft(blank());

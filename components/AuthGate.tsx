@@ -136,6 +136,7 @@ export function AuthGate() {
             <input type="email" autoComplete="username" value={email} onChange={(event) => setEmail(event.target.value)} required />
           </label>
         )}
+        {(mode === "reset" || mode === "token") && <p>Resetting your password disconnects your linked memory clients. Reconnect them after signing in.</p>}
         {mode === "reset" && (
           <label className="field">
             <span>Recovery code</span>

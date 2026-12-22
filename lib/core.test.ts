@@ -18,7 +18,7 @@ import { handleChat, handleOpenRouterCallback, handleOpenRouterStart, handleSess
 import { decideProposal as decideLegacyProposal } from "./brain";
 import { handleAuth, handleBrain } from "./cloud-routes";
 import { handleMcp } from "./mcp";
-import { completeHandoff, decideProposal, getMemory, promotePending, saveMemory } from "./memory";
+import { previewMemory, updateNote, completeHandoff, decideProposal, getMemory, promotePending, saveMemory } from "./memory";
 import { hasTag, shouldDispatchHandoff } from "./grok-handoff";
 import { authorizationServerMetadata, consent, denyConsent, protectedResourceMetadata, registerClient, tokenEndpoint } from "./oauth";
 import { resetTokenFromLocation } from "./reset-token";
@@ -1653,6 +1653,19 @@ describe("nexus", { concurrency: 1 }, () => {
 
     process.env.GROK_HANDOFF_WEBHOOK_URL = "https://hooks.example.test/grok";
     process.env.GROK_HANDOFF_WEBHOOK_SECRET = "handoff-secret-not-for-logs";
+    const content = "📝".repeat(24000);
+    const longNote = await saveMemory(userId, {content});
+    assert.ok("id" in longNote);
+    const read = await getMemory(userId,longNote.id);
+    assert.ok(read);
+    assert.equal(read.body,content);
+    const preview = previewMemory(read);
+    assert.ok("preview" in preview && preview.preview);
+    assert.equal(Array.from(preview.text).length,1200);
+    assert.equal(preview.search_full, "id:" + longNote.id);
+    assert.ok("error" in await saveMemory(userId,{content:content+"x"}));
+    assert.equal(await updateNote(userId,longNote.id,{content:content+"x"}),false);
+    assert.equal((await getMemory(userId,longNote.id))?.body,content);
     const sample = { content: "Saved locally", kind: "fact", tags: "for-grok", project: "nexus" };
     await saveMemory(userId, sample);
     process.env.GROK_HANDOFF_OWNER_ID = userId;
@@ -1768,6 +1781,12 @@ describe("nexus", { concurrency: 1 }, () => {
     assert.ok("id" in limited);
     const rows = await sql<{status:string}>("select status from grok_handoff_dispatches where memory_id=$1", [limited.id]);
     assert.equal(rows[0]?.status, "limited");
+    await sql("delete from grok_handoff_budget where user_id=$1",[userId]);
+    globalThis.fetch=async()=>new Response("",{status:401});
+    for(let i=0;i<2;i++){
+      const retry=await saveMemory(userId,sample);
+      assert.ok("handoff" in retry && retry.handoff?.status==="failed");
+    }
     await sql("update users set password_hash='reset-for-test' where id=$1", [userId]);
     assert.equal((await sql("select id from mcp_tokens where user_id=$1 and revoked_at is null", [userId])).length,0);
   });
