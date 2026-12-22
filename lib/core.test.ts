@@ -15,6 +15,7 @@ import {
 } from "./session";
 import { executeChat, readModelStream, redact, resolveLanes, streamCompletion, type Lane } from "./llm";
 import { handleChat, handleOpenRouterCallback, handleOpenRouterStart, handleSession } from "./routes";
+import { decideProposal as decideLegacyProposal } from "./brain";
 import { handleAuth, handleBrain } from "./cloud-routes";
 import { handleMcp } from "./mcp";
 import { completeHandoff, decideProposal, getMemory, promotePending, saveMemory } from "./memory";
@@ -1688,6 +1689,23 @@ describe("nexus", { concurrency: 1 }, () => {
     const decided = await decideProposal(userId, "handoff-legacy", "approved");
     assert.equal("ok" in decided, true);
     assert.equal(calls.length, 3);
+
+    await sql(
+      "insert into memory_proposals (id, user_id, body, kind, project, tags, source, status) values ($1, $2, $3, 'fact', 'nexus', 'for-grok', 'claude', 'pending')",
+      ["handoff-brain-legacy", userId, "Brain legacy approval path"],
+    );
+    const brainDecided = await decideLegacyProposal(userId, "handoff-brain-legacy", "approved");
+    assert.equal("ok" in brainDecided, true);
+    assert.equal(calls.length, 4);
+    const brainNote = await sql<{ tags: string; source: string }>(
+      "select tags, source from memory_notes where user_id = $1 and body = $2",
+      [userId, "Brain legacy approval path"],
+    );
+    assert.equal(brainNote[0]?.tags, "for-grok");
+    assert.equal(brainNote[0]?.source, "claude");
+    const brainAgain = await decideLegacyProposal(userId, "handoff-brain-legacy", "approved");
+    assert.equal("error" in brainAgain, true);
+    assert.equal(calls.length, 4);
 
     globalThis.fetch = (async () => {
       calls.push({ url: "fail", auth: "", body: "" });

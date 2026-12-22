@@ -171,8 +171,8 @@ export async function decideProposal(
   proposalId: string,
   decision: "approved" | "rejected",
 ): Promise<{ ok: true } | { error: string }> {
-  const rows = await sql<{ id: string; body: string; status: string }>(
-    "select id, body, status from memory_proposals where id = $1 and user_id = $2",
+  const rows = await sql<{ id: string; body: string; tags: string; source: string; status: string }>(
+    "select id, body, tags, source, status from memory_proposals where id = $1 and user_id = $2",
     [proposalId, userId],
   );
   const row = rows[0];
@@ -186,8 +186,8 @@ export async function decideProposal(
       body: row.body,
       kind: "fact",
       project: "",
-      tags: "",
-      source: "manual",
+      tags: row.tags,
+      source: row.source,
     });
   }
   return { ok: true };
