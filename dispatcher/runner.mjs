@@ -59,12 +59,13 @@ export function decodeReply(body, name) {
   }
   return JSON.parse(body.result.content[0].text);
 }
+export const endpoint = "https://nexusbrain.apps.grok.bot/api/dispatch/mcp";
 export async function worker(env) {
   const url = new URL(env.DISPATCH_URL);
   if (
     !env.DISPATCH_CODEX ||
     env.RUN_CODEX !== "yes" ||
-    (url.protocol !== "https:" && url.origin !== "http://127.0.0.1:4782")
+    (url.href !== endpoint && url.href !== "http://127.0.0.1:4782/mcp")
   )
     throw Error("Check runner configuration");
   async function rpc(name, args = {}) {
