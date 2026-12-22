@@ -15,8 +15,11 @@ import {
 } from "./session";
 import { executeChat, readModelStream, redact, resolveLanes, streamCompletion, type Lane } from "./llm";
 import { handleChat, handleOpenRouterCallback, handleOpenRouterStart, handleSession } from "./routes";
+import { decideProposal as decideLegacyProposal } from "./brain";
 import { handleAuth, handleBrain } from "./cloud-routes";
 import { handleMcp } from "./mcp";
+import { completeHandoff, decideProposal, getMemory, promotePending, saveMemory } from "./memory";
+import { hasTag, shouldDispatchHandoff } from "./grok-handoff";
 import { authorizationServerMetadata, consent, denyConsent, protectedResourceMetadata, registerClient, tokenEndpoint } from "./oauth";
 import { resetTokenFromLocation } from "./reset-token";
 import { POST as chatGone } from "../app/api/chat/route";
@@ -97,6 +100,8 @@ describe("nexus", { concurrency: 1 }, () => {
     delete process.env.GEMINI_API_KEY;
     delete process.env.RESEND_API_KEY;
     delete process.env.APP_ORIGIN;
+    delete process.env.GROK_HANDOFF_WEBHOOK_URL;
+    delete process.env.GROK_HANDOFF_WEBHOOK_SECRET;
     resetPending();
     await resetLimits();
     globalThis.fetch = originalFetch;
@@ -1497,7 +1502,7 @@ describe("nexus", { concurrency: 1 }, () => {
       }),
     );
     const tools = ((await listed.json()) as { result: { tools: { name: string }[] } }).result.tools.map((tool) => tool.name);
-    assert.deepEqual(tools, ["search_memory", "get_project_context", "save_memory", "list_recent_decisions"]);
+    assert.deepEqual(tools, ["search_memory", "get_project_context", "save_memory", "list_recent_decisions", "get_memory", "complete_handoff"]);
 
     const found = await handleMcp(
       new Request("http://localhost/mcp", {
@@ -1592,5 +1597,156 @@ describe("nexus", { concurrency: 1 }, () => {
     assert.equal(body.message, "If that email can be used for a new account, sign in to continue.");
     assert.equal(body.error, undefined);
     assert.equal(body.recoveryCode, undefined);
+  });
+
+  test("for-grok memories dispatch once, skip loops, and stay user-scoped", async () => {
+    assert.equal(hasTag("ops, for-grok, later", "for-grok"), true);
+    assert.equal(hasTag("for-grok-bot", "for-grok"), false);
+    assert.equal(shouldDispatchHandoff("for-grok", "manual"), true);
+    assert.equal(shouldDispatchHandoff("note about for-grok", "manual"), false);
+    assert.equal(shouldDispatchHandoff("for-grok", "grok-bot"), false);
+    assert.equal(shouldDispatchHandoff("for-grok, handoff-result", "manual"), false);
+    assert.equal(shouldDispatchHandoff("for-grok,handoff-completed", "manual"), false);
+
+    const signup = await handleAuth(
+      new Request("http://localhost/api/auth/signup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "handoff@example.com", password: "correct-horse", confirm: "correct-horse" }),
+      }),
+      "signup",
+    );
+    const userId = ((await signup.json()) as { user: { id: string } }).user.id;
+    const other = await handleAuth(
+      new Request("http://localhost/api/auth/signup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "handoff-b@example.com", password: "correct-horse", confirm: "correct-horse" }),
+      }),
+      "signup",
+    );
+    const otherId = ((await other.json()) as { user: { id: string } }).user.id;
+    const cookie = signup.headers.get("set-cookie")?.split(";")[0] ?? "";
+    const tokenRes = await handleBrain(
+      new Request("http://localhost/api/brain", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", cookie },
+        body: JSON.stringify({ action: "mcp-create", name: "Grok" }),
+      }),
+    );
+    const bearer = ((await tokenRes.json()) as { token: string }).token;
+
+    const calls: { url: string; auth: string; body: string }[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({
+        url: String(input),
+        auth: new Headers(init?.headers).get("authorization") ?? "",
+        body: String(init?.body ?? ""),
+      });
+      return new Response("{}", { status: 200 });
+    }) as typeof fetch;
+
+    const unset = await saveMemory(userId, { content: "No webhook yet", kind: "fact", tags: "for-grok", project: "nexus" });
+    assert.equal("id" in unset, true);
+    assert.equal(calls.length, 0);
+
+    process.env.GROK_HANDOFF_WEBHOOK_URL = "https://hooks.example.test/grok";
+    process.env.GROK_HANDOFF_WEBHOOK_SECRET = "handoff-secret-not-for-logs";
+    const saved = await saveMemory(userId, {
+      content: "Please brief Grok",
+      kind: "decision",
+      tags: "ops, for-grok",
+      project: "nexus",
+      source: "manual",
+    });
+    assert.equal("id" in saved, true);
+    const memoryId = "id" in saved ? saved.id : "";
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]?.url, "https://hooks.example.test/grok");
+    assert.equal(calls[0]?.auth, "Bearer handoff-secret-not-for-logs");
+    assert.deepEqual(JSON.parse(calls[0]?.body ?? "{}"), { memory_id: memoryId, project_id: "nexus" });
+    assert.equal(JSON.stringify(calls).includes("handoff-secret-not-for-logs"), true);
+
+    await saveMemory(userId, { content: "Substring tag", kind: "fact", tags: "for-grok-bot", project: "nexus" });
+    await saveMemory(userId, { content: "Body mentions for-grok only", kind: "fact", tags: "ops", project: "nexus" });
+    await saveMemory(userId, { content: "Loop source", kind: "fact", tags: "for-grok", project: "nexus", source: "grok-bot" });
+    await saveMemory(userId, { content: "Loop result", kind: "fact", tags: "for-grok, handoff-result", project: "nexus" });
+    assert.equal(calls.length, 1);
+
+    await sql(
+      "insert into memory_proposals (id, user_id, body, kind, project, tags, source, status) values ($1, $2, $3, 'fact', 'nexus', 'for-grok', 'claude', 'pending')",
+      ["handoff-pending", userId, "Promote this for Grok"],
+    );
+    await promotePending(userId);
+    assert.equal(calls.length, 2);
+    await promotePending(userId);
+    assert.equal(calls.length, 2);
+
+    await sql(
+      "insert into memory_proposals (id, user_id, body, kind, project, tags, source, status) values ($1, $2, $3, 'fact', 'nexus', 'for-grok', 'manual', 'pending')",
+      ["handoff-legacy", userId, "Legacy approval path"],
+    );
+    const decided = await decideProposal(userId, "handoff-legacy", "approved");
+    assert.equal("ok" in decided, true);
+    assert.equal(calls.length, 3);
+
+    await sql(
+      "insert into memory_proposals (id, user_id, body, kind, project, tags, source, status) values ($1, $2, $3, 'fact', 'nexus', 'for-grok', 'claude', 'pending')",
+      ["handoff-brain-legacy", userId, "Brain legacy approval path"],
+    );
+    const brainDecided = await decideLegacyProposal(userId, "handoff-brain-legacy", "approved");
+    assert.equal("ok" in brainDecided, true);
+    assert.equal(calls.length, 4);
+    const brainNote = await sql<{ tags: string; source: string }>(
+      "select tags, source from memory_notes where user_id = $1 and body = $2",
+      [userId, "Brain legacy approval path"],
+    );
+    assert.equal(brainNote[0]?.tags, "for-grok");
+    assert.equal(brainNote[0]?.source, "claude");
+    const brainAgain = await decideLegacyProposal(userId, "handoff-brain-legacy", "approved");
+    assert.equal("error" in brainAgain, true);
+    assert.equal(calls.length, 4);
+
+    globalThis.fetch = (async () => {
+      calls.push({ url: "fail", auth: "", body: "" });
+      return new Response("nope", { status: 500 });
+    }) as typeof fetch;
+    const failed = await saveMemory(userId, { content: "Still saved", kind: "fact", tags: "for-grok", project: "nexus" });
+    assert.equal("id" in failed, true);
+    const failedId = "id" in failed ? failed.id : "";
+    const failedRow = await sql<{ status: string }>("select status from grok_handoff_dispatches where memory_id = $1", [failedId]);
+    assert.equal(failedRow[0]?.status, "failed");
+    const stillThere = await getMemory(userId, failedId);
+    assert.equal(stillThere?.body, "Still saved");
+
+    const fetched = await handleMcp(
+      new Request("http://localhost/mcp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", authorization: `Bearer ${bearer}` },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 11, method: "tools/call", params: { name: "get_memory", arguments: { id: memoryId } } }),
+      }),
+    );
+    assert.match(((await fetched.json()) as { result: { content: { text: string }[] } }).result.content[0]?.text ?? "", /Please brief Grok/);
+    assert.equal(await getMemory(otherId, memoryId), null);
+
+    const completed = await handleMcp(
+      new Request("http://localhost/mcp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", authorization: `Bearer ${bearer}` },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 12,
+          method: "tools/call",
+          params: { name: "complete_handoff", arguments: { id: memoryId } },
+        }),
+      }),
+    );
+    const completedText = ((await completed.json()) as { result: { content: { text: string }[] } }).result.content[0]?.text ?? "";
+    assert.match(completedText, /handoff-completed/);
+    const marked = await completeHandoff(userId, memoryId);
+    assert.equal("error" in marked, false);
+    assert.equal("tags" in marked && hasTag(marked.tags, "handoff-completed"), true);
+    const stolen = await completeHandoff(otherId, memoryId);
+    assert.equal("error" in stolen, true);
   });
 });
