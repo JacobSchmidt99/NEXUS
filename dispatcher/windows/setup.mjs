@@ -8,12 +8,13 @@ import { Writable } from 'node:stream';
 import { digest, nativeBin, installCli, packageVersion } from './download.mjs';
 
 const env=process.env, here=import.meta.dirname;
-const root=join(env.LOCALAPPDATA || '.', 'NexusReviewPilot04');
+const root=join(env.LOCALAPPDATA || '.', 'NexusReviewPilot05');
+const workspace=join(env.LOCALAPPDATA || '.', 'NexusReviewWorkspace05');
 const system=env.SystemRoot || 'C:\\Windows';
 const tar=join(system,'System32','tar.exe');
 const compiler=join(system,'Microsoft.NET','Framework64','v4.0.30319','csc.exe');
 const settings=join(root,'worker.dat'), adapter=join(root,'Account.exe');
-const marker=join(root,'.nexus-04'), cli=join(root,'cli');
+const marker=join(root,'.nexus-05'), cli=join(root,'cli');
 const files=['setup.mjs','download.mjs','Setup.cmd','Account.cs','README.txt','runner.mjs'];
 function source(name){
   const file=join(here,name);
@@ -23,16 +24,26 @@ function requireOK(ok,msg){ if(!ok) throw Error(msg); }
 function run(bin,args,options={}) {
   return spawnSync(bin,args,{encoding:'utf8',timeout:20000,...options});
 }
+export function mediumSession(result){
+  if(result.status!==0 || !result.stdout) return false;
+  const levels=result.stdout.match(/\bS-1-16-\d+\b/g) || [];
+  return levels.length===1 && levels[0]==='S-1-16-8192';
+}
+function ordinarySession(){
+  return process.platform==='win32' && mediumSession(
+    run(join(system,'System32','whoami.exe'),['/groups','/fo','csv','/nh']));
+}
 export function readiness(){
   const checks=[
     ['Windows',process.platform==='win32'],
+    ['Current user session (non-elevated)',ordinarySession()],
     ['Node '+process.version,parseInt(process.versions.node)>=24],
     ['CPU '+process.arch,['arm64','x64'].includes(process.arch)],
     ['Git',run('git.exe',['--version']).status===0],
     ['Windows tar',fs.existsSync(tar)],
     ['Windows .NET compiler',fs.existsSync(compiler)],
     ['No API key conflict',!env.OPENAI_API_KEY && !env.CODEX_API_KEY],
-    ['No prior pilot to retire',!!env.LOCALAPPDATA && !fs.existsSync(join(env.LOCALAPPDATA,'NexusReviewPilot','.nexus-pilot-v1'))],
+    ['No prior pilot to retire',!!env.LOCALAPPDATA && !fs.existsSync(join(env.LOCALAPPDATA,'NexusReviewPilot','.nexus-pilot-v1')) && !fs.existsSync(join(env.LOCALAPPDATA,'NexusReviewPilot04','.nexus-04'))],
     ['Package files',files.every(f=>fs.existsSync(source(f)))],
     ['Runner syntax',run(process.execPath,['--check',source('runner.mjs')]).status===0],
   ];
@@ -48,31 +59,30 @@ async function ask(label,secret=false){
 }
 function account(action,input='',bin=adapter){
   const a=run(bin,[action],{input});
-  requireOK(a.status!==2,'Use a dedicated standard Windows account. Do not run as administrator.');
+  requireOK(a.status!==2,'Open normally under your current account. Do not run as administrator.');
   requireOK(a.status===0 && a.stdout,'Windows account or credential check failed.');
   return a.stdout;
 }
 async function confirm(bin=adapter){
-  const name=account('account','',bin);
-  const groups=run(join(system,'System32','whoami.exe'),['/groups','/fo','csv','/nh']);
-  requireOK(groups.status===0 && !/\bS-1-5-32-544\b/.test(groups.stdout),
-    'Use a dedicated standard Windows account outside the Administrators group.');
-  console.log('Use a separate standard account. This reminder cannot verify how you use the account.');
-  requireOK(await ask('Type '+name+' to confirm this is the dedicated user: ')===name,'Cancelled.');
+  account('account','',bin);
+  console.log('Using your current Windows account. The runner shares your user permissions.');
+  requireOK((await ask('Continue with this action? [y/N] ')).toLowerCase()==='y','Cancelled.');
 }
 async function install(){
   requireOK(!fs.existsSync(root),'Pilot folder already exists. Remove the existing pilot first.');
+  console.log('Install local files under '+root+' and test Windows protection with dummy data.');
+  requireOK((await ask('Install for your current Windows account? [y/N] ')).toLowerCase()==='y','Cancelled.');
   const tmp=fs.mkdtempSync(join(env.LOCALAPPDATA,'NexusStage-'));
   try {
     for(const f of files) fs.copyFileSync(source(f),join(tmp,f));
     const exe=join(tmp,'Account.exe');
     const r=run(compiler,['/nologo','/noconfig','/reference:System.dll','/reference:System.Security.dll','/out:'+exe,join(tmp,'Account.cs')],{cwd:tmp});
     requireOK(r.status===0,'Unable to build Windows account helper.');
-    await confirm(exe);
+    account('account','',exe);
     requireOK(account('open',account('protect','test',exe),exe)==='test','Windows protection test failed.');
-    fs.writeFileSync(join(tmp,'.nexus-04'),'NEXUS-04');
+    fs.writeFileSync(join(tmp,'.nexus-05'),'NEXUS-05');
     fs.renameSync(tmp,root);
-    console.log('Installed local files only. Nothing started.');
+    console.log('PASS Windows protection test. Installed local files only. No worker started.');
   } finally { if(fs.existsSync(tmp)) fs.rmSync(tmp,{recursive:true,force:true}); }
 }
 export function validRole(body){
@@ -86,10 +96,28 @@ async function verifyWorker(endpoint,token){
     body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list'})});
   requireOK(r.ok && validRole(await r.json()),'Worker access not confirmed. Check deployment and token role.');
 }
+export function checkWorkspace(dir,expected=workspace){
+  requireOK(dir===expected && isAbsolute(dir) && fs.existsSync(dir) &&
+    fs.lstatSync(dir).isDirectory() && !fs.lstatSync(dir).isSymbolicLink(),
+    'Use a separate local clone at '+expected);
+  const git=join(dir,'.git');
+  requireOK(fs.existsSync(git) && fs.lstatSync(git).isDirectory() &&
+    !fs.lstatSync(git).isSymbolicLink(),'A standalone Git clone is required.');
+  const stack=[dir];
+  while(stack.length){
+    const parent=stack.pop();
+    for(const item of fs.readdirSync(parent,{withFileTypes:true})){
+      if(parent===dir && item.name==='.git') continue;
+      requireOK(!item.isSymbolicLink() && !/^(\.git|\.mcp\.json|\.npmrc|\.netrc|\.env(?!\.example$)(?:\..*)?|.*\.(pem|pfx|key))$/i.test(item.name),
+        'Remove links, nested repositories or private settings from the review clone.');
+      if(item.isDirectory()) stack.push(join(parent,item.name));
+    }
+  }
+}
 function checkout(dir){
-  requireOK(isAbsolute(dir) && fs.existsSync(join(dir,'.git')),'Use an absolute path to a dedicated checkout.');
-  const status=run('git.exe',['-C',dir,'status','--porcelain']);
-  requireOK(status.status===0 && !status.stdout.trim(),'A clean Git checkout is required.');
+  checkWorkspace(dir);
+  const status=run('git.exe',['--no-optional-locks','-c','core.fsmonitor=false','-C',dir,'status','--porcelain','--ignored']);
+  requireOK(status.status===0 && !status.stdout.trim(),'Use a clean clone without ignored or untracked files.');
 }
 function verifiedBin(){
   const bin=nativeBin(cli);
@@ -98,12 +126,12 @@ function verifiedBin(){
 }
 async function lock(){
   const server=createServer(socket=>socket.destroy());
-  await new Promise((yes,no)=>server.once('error',no).listen('\\\\.\\pipe\\NexusReviewPilot04',yes));
+  await new Promise((yes,no)=>server.once('error',no).listen('\\\\.\\pipe\\NexusReviewPilot05',yes));
   return server;
 }
 async function main(action){
   if(action!=='start'){
-    console.log('NEXUS 0.4 | Offline readiness check');
+    console.log('NEXUS 0.5 | Offline readiness check');
     const ok=readiness();
     console.log('Check complete. Nothing installed or started.');
     if(action==='--check' || !process.stdin.isTTY || process.platform!=='win32') return;
@@ -114,10 +142,11 @@ async function main(action){
     requireOK(ok || ['8','9'].includes(action),'Resolve CHECK items first.');
   }
   requireOK(process.platform==='win32' && isAbsolute(env.LOCALAPPDATA),'Windows is required.');
+  requireOK(ordinarySession(),'Open normally from File Explorer. Do not run as administrator.');
   if(action==='2') return install();
   requireOK(fs.existsSync(marker) && !fs.lstatSync(root).isSymbolicLink() &&
-    fs.readFileSync(marker,'utf8')==='NEXUS-04','Install option 2 first.');
-  const startup=join(account('startup'),'NexusReviewPilot04.cmd');
+    fs.readFileSync(marker,'utf8')==='NEXUS-05','Install option 2 first.');
+  const startup=join(account('startup'),'NexusReviewPilot05.cmd');
   if(action==='8'){
     fs.rmSync(startup,{force:true});
     console.log('Startup disabled. Stop the running console with Ctrl+C after pending work finishes.');
@@ -159,7 +188,7 @@ async function main(action){
     requireOK(login.status===0 && /logged in (using|with) chatgpt/i.test(login.stdout+login.stderr),'Sign in with ChatGPT first.');
     const {worker,endpoint}=await import(pathToFileURL(join(root,'runner.mjs')));
     if(action==='5'){
-      const dir=await ask('Dedicated trusted Git checkout (absolute path): ');
+      const dir=workspace;
       checkout(dir);
       const token=await ask('DISPATCH_CODEX worker token only (hidden): ',true);
       await verifyWorker(endpoint,token);
@@ -180,7 +209,7 @@ async function main(action){
       return;
     }
     console.log('Polling every 60 seconds. Ctrl+C stops polling. Check pending reviews separately.');
-    await worker({...safe,CODEX_BIN:bin,DISPATCH_URL:endpoint,DISPATCH_CODEX:saved.token,REVIEW_DIR:saved.dir,RUN_CODEX:'yes'});
+    await worker({...safe,CODEX_BIN:bin,DISPATCH_URL:endpoint,DISPATCH_CODEX:saved.token,REVIEW_DIR:saved.dir,RUN_CODEX:'yes'},()=>{ checkout(saved.dir); verifiedBin(); });
   } finally {guard.close();}
 }
 if(process.argv[1] && resolve(process.argv[1])===import.meta.filename)

@@ -10,11 +10,8 @@ class Account {
             var id = WindowsIdentity.GetCurrent();
             var principal = new WindowsPrincipal(id);
             if (principal.IsInRole(WindowsBuiltInRole.Administrator)) return 2;
-            // Also reject a filtered administrator token (standard UAC session).
-            foreach (var group in id.Groups)
-                if (group.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid)) return 2;
             var scope = DataProtectionScope.CurrentUser;
-            var salt = Encoding.UTF8.GetBytes("NEXUS-0.4/" + id.User.Value);
+            var salt = Encoding.UTF8.GetBytes("NEXUS-0.5/" + id.User.Value);
             switch (argv[0]) {
                 case "account": Console.Write(id.Name); break;
                 case "protect":

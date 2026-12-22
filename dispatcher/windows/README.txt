@@ -1,6 +1,6 @@
-NEXUS Windows Review Runner 0.4 | unsigned pilot
+NEXUS Windows Review Runner 0.5 | unsigned pilot
 ================================================
-STEP ONE ONLY. Extract the ZIP to a new folder. Double-click Check-PC.cmd
+FIRST CHECK. Extract the ZIP to a new folder. Double-click Check-PC.cmd
 as a normal user. Read the report, then press any key to exit.
 The report does not install files, contact NEXUS, or start Codex.
 You can also run node setup.mjs --check from this folder.
@@ -13,14 +13,21 @@ Setup checks for the compiler. The adapter is built only during installation.
 No Windows runtime or live service validation has been performed yet.
 
 LATER, AFTER REVIEW AND AUTHORIZATION
-Use a dedicated standard Windows user throughout. Never run as administrator.
-Typing an account name is a reminder. It cannot establish account isolation.
+Use your existing Windows login. Open normally without administrator rights.
+Setup checks for medium integrity even if you belong to Administrators.
+The private CLI home and separate checkout keep project files organized.
+They cannot isolate other files or credentials accessible to your user.
+Only accept trusted review prompts. Keep automatic routes off during testing.
+Use a clean, standalone Git clone at %LOCALAPPDATA%\NexusReviewWorkspace05.
+Before option 5, check it for sensitive content. Common private files,
+links, dirty or ignored files are blocked. This cannot detect every secret.
+Removal leaves the separate checkout untouched.
 Do not use your personal checkout, secrets or project MCP overrides.
 If an older pilot is installed, stop it and retire it before installing.
 No existing pilot settings are migrated or deleted automatically.
 
 Open Setup.cmd and select one action at a time.
-2  Install under %LOCALAPPDATA%\NexusReviewPilot04. Compile Account.cs
+2  Install under %LOCALAPPDATA%\NexusReviewPilot05. Compile Account.cs
    locally to access Windows per-user protection. Test it with dummy data.
 3  Fetch only the pinned native Windows @openai/codex 0.179.0 package.
    Check the npm registry signature and SHA-512 before extraction. A key

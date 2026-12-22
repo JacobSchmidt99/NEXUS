@@ -32,3 +32,33 @@ test('offline preflight exits without prompting or exposing keys',()=>{
   assert.match(r.stdout,/PASS Runner syntax/);
   assert.doesNotMatch(r.stdout,/not-a-secret|Choose one/);
 });
+
+import {mediumSession, checkWorkspace} from './setup.mjs';
+import * as fs from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+test('ordinary user session accepts filtered administrator membership',()=>{
+  assert.ok(mediumSession({status:0,stdout:'"S-1-5-32-544"\r\n"Mandatory Label","S-1-16-8192"'}));
+  assert.ok(mediumSession({status:0,stdout:'S-1-16-8192'}));
+});
+test('elevated, system, missing or failed token checks stop setup',()=>{
+  for(const stdout of ['S-1-16-12288','S-1-16-16384','','S-1-16-8192 S-1-16-12288'])
+    assert.equal(mediumSession({status:0,stdout}),false);
+  assert.equal(mediumSession({status:1,stdout:'S-1-16-8192'}),false);
+});
+test('review folder must be the fixed standalone checkout',t=>{
+  const dir=fs.mkdtempSync(join(tmpdir(),'nexus-check-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  assert.throws(()=>checkWorkspace(dir,dir));
+  fs.mkdirSync(join(dir,'.git'));
+  assert.throws(()=>checkWorkspace(dir,dir+'-other'));
+  fs.writeFileSync(join(dir,'.env.example'),'');
+  checkWorkspace(dir,dir);
+  fs.mkdirSync(join(dir,'nested'));
+  for(const name of ['.env.local','private.pem','.npmrc','.mcp.json']){
+    const file=join(dir,'nested',name);
+    fs.writeFileSync(file,'');
+    assert.throws(()=>checkWorkspace(dir,dir));
+    fs.unlinkSync(file);
+  }
+});

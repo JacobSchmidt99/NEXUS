@@ -60,7 +60,7 @@ export function decodeReply(body, name) {
   return JSON.parse(body.result.content[0].text);
 }
 export const endpoint = "https://nexusbrain.apps.grok.bot/api/dispatch/mcp";
-export async function worker(env) {
+export async function worker(env, beforeReview = () => {}) {
   const url = new URL(env.DISPATCH_URL);
   if (
     !env.DISPATCH_CODEX ||
@@ -107,6 +107,7 @@ export async function worker(env) {
             result: "Review failed. Check login, quota and CLI.",
           };
           try {
+            beforeReview();
             pending.result = review(job.prompt, env);
             pending.status = "completed";
           } catch {}
