@@ -41,7 +41,10 @@ export function review(prompt, env = process.env, spawn = spawnSync) {
     "Review only. Do not deploy or dispatch.\n" + prompt,
   );
   if (r.status !== 0 || !r.stdout.trim()) throw Error("Review failed");
-  return r.stdout.trim().slice(0, 18000);
+  const text = r.stdout.replaceAll("\u0000","").trim();
+  if (!text) throw Error("Empty result");
+  if (text.length > 18000) return text.slice(0,17900).replace(/[\uD800-\uDBFF]$/, "") + "\n[Runner output shortened at 18,000 units. Request a focused follow-up.]";
+  return text;
 }
 export function decodeReply(body, name) {
   if (body.error) {
@@ -117,7 +120,7 @@ export async function worker(env) {
         "Dispatcher unavailable or job closed. Check service and job status.",
       );
     }
-    await wait(15000);
+    await wait(60_000);
   }
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)

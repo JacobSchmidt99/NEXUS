@@ -140,7 +140,7 @@ export function dispatcher(env, send = fetch, now = Date.now) {
         ? "paused"
         : busy
           ? "busy"
-          : seen === null || now() - seen >= 60000 || seen > now()
+          : seen === null || now() - seen >= 180000 || seen > now()
             ? "offline"
             : "online";
     return {

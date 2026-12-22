@@ -242,7 +242,7 @@ test("no first check-in gives Grok a manual ChatGPT prompt without a replay", (t
 test("stale poll during approval leaves task manual while Claude still queues", (t) => {
   const d = setup(t);
   const j = d.owner("create_task", args);
-  d.advance(59999);
+  d.advance(179999);
   assert.equal(d.owner("get_agent_status").codex_runner.status, "online");
   d.advance(1);
   assert.equal(d.owner("get_agent_status").codex_runner.status, "offline");
@@ -257,7 +257,7 @@ test("stale poll during approval leaves task manual while Claude still queues", 
 test("reconnect cannot claim a stale queued task", (t) => {
   const d = setup(t),
     j = d.start();
-  d.advance(60001);
+  d.advance(180001);
   assert.equal(d.call("codex", "claim_task"), null);
   assert.equal(d.owner("get_task_status", j).state, "manual");
   assert.equal(d.owner("get_agent_status").codex_runner.status, "online");

@@ -1,4 +1,4 @@
-NEXUS Windows Review Runner | unsigned pilot 0.2
+NEXUS Windows Review Runner | unsigned pilot 0.3
 Windows 10/11, Windows PowerShell 5.1, Node.js 24 LTS and Git.
 
 Extract all files. Review the scripts, then open Setup.cmd and choose 1.
@@ -29,7 +29,7 @@ confirmation. Sign out separately if needed. Revoke the worker token
 on the dispatcher. The shared Codex login and Git checkout remain.
 
 The hosted route must be online before option 5. An idle runner checks in
-every 15 seconds. After 60 seconds of silence, new reviews switch to manual
+every 60 seconds. After 180 seconds of silence, new reviews switch to manual
 ChatGPT prompts. No replay on reconnect. No independent phone push.
 The worker currently performs read-only reviews, not code edits.
 No live provider tests or Windows runtime validation in this build.

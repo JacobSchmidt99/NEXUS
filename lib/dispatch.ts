@@ -20,7 +20,8 @@ const permissions: Record<string, string[]> = {
   ),
   grok: ["create_task"],
   chatgpt: ["create_task"],
-  claude: ["create_task", "get_task_status", "submit_result"],
+  claude_request: ["create_task"],
+  claude: ["get_task_status", "submit_result"],
   codex: ["claim_task", "submit_result"],
 };
 const active = "('running','expired','uncertain','stopping')";
@@ -152,6 +153,17 @@ async function fire(j: Job, config: { url: string; token: string }) {
 
 async function execute(owner: string, role: string, name: string, a: Args) {
   const live = process.env.DISPATCH_LIVE === "yes";
+  // A normal idle poll needs only this statement after the per-role rate check.
+  // Do not refresh a stale heartbeat before the full path checks queued jobs.
+  if (name === "claim_task") {
+    const idle = await sql(
+      `update dispatch_control set seen=now()
+       where owner_id=$1 and not exists (
+         select 1 from dispatch_jobs where owner_id=$1 and agent='codex'
+         and state in ('queued','running','stopping','expired','uncertain')
+       ) returning seen`, [owner]);
+    if (idle.length) return null;
+  }
   await sql(
     "insert into dispatch_control(owner_id) values($1) on conflict do nothing",
     [owner],
@@ -166,7 +178,7 @@ async function execute(owner: string, role: string, name: string, a: Args) {
     cooldown: boolean;
   }>(
     `select paused,
- coalesce(seen>now()-interval '60 seconds',false) as online, claude_after>now() as cooldown from dispatch_control where owner_id=$1`,
+ coalesce(seen>now()-interval '180 seconds',false) as online, claude_after>now() as cooldown from dispatch_control where owner_id=$1`,
     [owner],
   );
   const blockers = await sql<Job>(
@@ -176,6 +188,7 @@ async function execute(owner: string, role: string, name: string, a: Args) {
   const busy = blockers.some(
     (b) => b.agent === "codex" && b.state === "running",
   );
+  const blocked = blockers.find(b=>b.agent==="codex" && b.state!=="running");
   const available =
     live && !!process.env.DISPATCH_CODEX && (control.online || busy);
   if (!available)
@@ -194,7 +207,7 @@ async function execute(owner: string, role: string, name: string, a: Args) {
           ? "disabled"
           : control.paused
             ? "paused"
-            : busy
+            : blocked ? "blocked" : busy
               ? "busy"
               : control.online
                 ? "online"
@@ -290,6 +303,9 @@ async function execute(owner: string, role: string, name: string, a: Args) {
   const pair = [owner, id];
   if (name === "dispatch_task" && j.state === "draft") {
     if (control.paused) reject("Paused");
+    if (j.agent==="codex" && blocked && available) {
+      return {id:j.id,state:"draft",notice:"Codex blocked by "+blocked.id+". Resolve the prior run before dispatching this draft."};
+    }
     if (!enabled(j.agent))
       await sql(
         "update dispatch_jobs set state='manual' where owner_id=$1 and id=$2 and state='draft'",
@@ -327,12 +343,13 @@ async function execute(owner: string, role: string, name: string, a: Args) {
       !["completed", "failed"].includes(a.status)
     )
       reject("Invalid run");
-    const result = field(a, "result", 18000);
+    const result = field(a, "result", 18000).replaceAll("\u0000","").trim();
+    if (!result) reject("Invalid run");
     if (j.state === a.status && j.result === result) return { state: j.state };
     const rows = await sql(
       `with done as (update dispatch_jobs set state=$4,result=$5 where owner_id=$1 and id=$2 and run=$3 and state in ${active} returning *)
     insert into memory_notes(id,user_id,body,kind,project,tags,source)
-    select $6,owner_id,left('Task '||id||' ['||state||'] '||result,4000),'fact',project,'dispatcher,handoff-result',agent from done returning id`,
+    select $6,owner_id,'Task '||id||' ['||state||'] '||result,'fact',project,'dispatcher,handoff-result',agent from done returning id`,
       [...pair, j.run, a.status, result, randomUUID()],
     );
     if (!rows.length) reject("Run closed");

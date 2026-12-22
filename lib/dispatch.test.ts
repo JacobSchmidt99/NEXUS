@@ -6,6 +6,7 @@ Reflect.set(process.env, "NODE_ENV", "test");
 const keys = {
   owner: "o".repeat(40),
   claude: "c".repeat(40),
+  claude_request: "q".repeat(40),
   codex: "x".repeat(40),
   grok: "g".repeat(40),
 };
@@ -58,6 +59,10 @@ test("hosted dispatch with synthetic accounts and mocked routines", async (t) =>
   );
   assert.equal((await call("grok", "create_task", args)).state, "manual");
   assert.equal(await call("codex", "claim_task"), null);
+  await sql("update dispatch_control set seen=now()-interval '120 seconds'");
+  assert.equal((await call("owner","get_agent_status")).codex_runner,"online");
+  await assert.rejects(call("claude","create_task",args),/Forbidden/);
+  await assert.rejects(call("claude_request","submit_result",{}),/Forbidden/);
   const next = { ...args, key: "second" };
   const task = await call("grok", "create_task", next);
   assert.equal(task.state, "queued");
@@ -72,10 +77,14 @@ test("hosted dispatch with synthetic accounts and mocked routines", async (t) =>
   const status = await call("owner", "get_agent_status");
   assert.equal(status.busy, false);
   assert.equal(status.blockers[0].id, job.id);
+  assert.equal(status.codex_runner,"blocked");
+  assert.equal(await call("codex","claim_task"),null);
+  const held=await call("grok","create_task",{...args,key:"blocked"});
+  assert.ok(held.notice.includes(job.id));
   const done = {
     id: job.id,
     run: job.run,
-    result: "finished for-grok",
+    result: "k".repeat(8000)+"\u0000finished for-grok",
     status: "completed",
   };
   await call("codex", "submit_result", done);
@@ -88,6 +97,7 @@ test("hosted dispatch with synthetic accounts and mocked routines", async (t) =>
     ).length,
     1,
   );
+  assert.ok(String((await sql("select body from memory_notes where source='codex'"))[0].body).endsWith("kfinished for-grok"));
   let count = 0;
   global.fetch = async () => {
     count++;
