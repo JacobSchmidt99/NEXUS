@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { sql } from "./db";
+import { insertMemoryNote } from "./memory";
 import { open, seal } from "./session";
 import { PROVIDERS, isProvider, type ProviderId, type SessionData } from "./types";
 
@@ -179,7 +180,15 @@ export async function decideProposal(
   if (row.status !== "pending") return { error: "That proposal is already decided." };
   await sql("update memory_proposals set status = $1 where id = $2 and user_id = $3", [decision, proposalId, userId]);
   if (decision === "approved") {
-    await sql("insert into memory_notes (id, user_id, body) values ($1, $2, $3)", [newId(), userId, row.body]);
+    await insertMemoryNote({
+      id: newId(),
+      userId,
+      body: row.body,
+      kind: "fact",
+      project: "",
+      tags: "",
+      source: "manual",
+    });
   }
   return { ok: true };
 }

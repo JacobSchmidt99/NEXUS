@@ -26,6 +26,7 @@ Hosted on Grok Build with public access. NEXUS is an MCP-first Shared Brain: sig
 - Never add silent paid fallbacks.
 - Keep a blank slate: no demo projects.
 - Treat model and user inputs as untrusted data.
+- Memories tagged with the exact comma-separated token `for-grok` POST `{memory_id, project_id}` to the Grok Bot routine webhook. Skip dispatch when `source` is `grok-bot` or tags include `handoff-result` or `handoff-completed`. One dispatch per `memory_id`. `GROK_HANDOFF_WEBHOOK_URL` and `GROK_HANDOFF_WEBHOOK_SECRET` stay in server env only; never log or return the secret. Do not backfill existing memories.
 
 ## Verification
 
