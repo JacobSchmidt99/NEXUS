@@ -46,7 +46,7 @@ function nodePoints(count: number): { x: number; y: number }[] {
   });
 }
 
-export function BrainExplorer() {
+export function BrainExplorer({ selected }: { selected?: string }) {
   const { brain, refresh, error } = useSession();
   const notes = brain?.notes ?? [];
   const clients = brain?.clients ?? [];
@@ -57,10 +57,15 @@ export function BrainExplorer() {
   const [draft, setDraft] = useState(blank());
   const [copied, setCopied] = useState<"prompt" | "mcp" | null>(null);
 
-  const visible = notes.filter((note) => {
+  const [page, setPage] = useState(0);
+  const filtered = notes.filter((note) => {
+    if (selected) return note.id === selected;
     const hay = `${note.body} ${note.tags} ${note.project} ${note.source}`.toLowerCase();
     return (!kind || note.kind === kind) && (!query || hay.includes(query.toLowerCase()));
   });
+  const last = Math.max(0, Math.ceil(filtered.length / 50) - 1);
+  const current = Math.min(page,last);
+  const visible = filtered.slice(current * 50, current * 50 + 50);
   const groups = useMemo(() => {
     const map = new Map<string, MemoryItem[]>();
     for (const note of visible) {
@@ -86,6 +91,7 @@ export function BrainExplorer() {
         {notes.length} {notes.length === 1 ? "memory" : "memories"}, kept in sync across your AIs.
       </h1>
       {error && <p className="form-error">{error}</p>}
+      {selected ? <Link className="quiet-link" href="/brain">← All memories</Link> : <>
       <ClientGraph clients={clients} />
       <button type="button" className="mcp-copy" onClick={() => void copy(MCP_URL, "mcp")}>
         MCP endpoint · {MCP_HOST}
@@ -103,7 +109,7 @@ export function BrainExplorer() {
             ["fact", "Facts"],
             ["preference", "Preferences"],
           ].map(([value, label]) => (
-            <button key={label} type="button" role="tab" aria-selected={kind === value} className={kind === value ? "is-on" : ""} onClick={() => setKind(value)}>
+            <button key={label} type="button" role="tab" aria-selected={kind === value} className={kind === value ? "is-on" : ""} onClick={() => {setPage(0);setKind(value)}}>
               {label}
             </button>
           ))}
@@ -113,8 +119,14 @@ export function BrainExplorer() {
         </button>
       </div>
       {searchOpen && (
-        <input className="timeline-search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search memories" aria-label="Search memories" />
+        <input className="timeline-search" value={query} onChange={(event) => {setPage(0);setQuery(event.target.value)}} placeholder="Search memories" aria-label="Search memories" />
       )}
+      {last>0 && <nav aria-label="Memory pages" className="row-actions">
+        <button className="quiet-link" disabled={!current} onClick={()=>setPage(current-1)}>Previous</button>
+        <span>{current+1} / {last+1}</span>
+        <button className="quiet-link" disabled={current===last} onClick={()=>setPage(current+1)}>Next</button>
+      </nav>}
+      </>}
       <div className="timeline">
         {groups.length === 0 && <p className="muted">No memories yet.</p>}
         {groups.map(([label, items]) => (
@@ -133,13 +145,13 @@ export function BrainExplorer() {
                       });
                     }}
                   >
-                    <textarea value={draft.content} onChange={(event) => setDraft({ ...draft, content: event.target.value })} rows={3} />
+                    <textarea value={draft.content} onChange={(event) => setDraft({ ...draft, content: event.target.value })} rows={10} aria-label="Full memory" />
                     <button type="submit" className="quiet-link">
                       Save
                     </button>
                   </form>
                 ) : (
-                  <p>{note.body}</p>
+                  <p style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{note.body}</p>
                 )}
                 <p className="meta">
                   {note.source}
@@ -157,8 +169,12 @@ export function BrainExplorer() {
                   >
                     Edit
                   </button>
-                  <button type="button" className="quiet-link" onClick={() => void brainAction({ action: "delete-note", id: note.id }).then(() => refresh())}>
-                    Delete
+                  <button type="button" className="quiet-link" onClick={() => {
+                    if (window.confirm("Move to Trash for all agents? Restore within 30 days from the sky.")) {
+                      void brainAction({ action: "delete-note", id: note.id }).then(r=>r.okHttp?refresh():window.alert("Could not move to Trash."));
+                    }
+                  }}>
+                    Move to Trash
                   </button>
                 </div>
               </article>

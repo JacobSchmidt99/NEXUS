@@ -123,7 +123,7 @@ export async function appendTurn(
 
 export async function listNotes(userId: string): Promise<MemoryNote[]> {
   return sql<MemoryNote>(
-    "select id, body, created_at::text as created_at from memory_notes where user_id = $1 order by created_at desc",
+    "select id, body, created_at::text as created_at from active_memories where user_id = $1 order by created_at desc",
     [userId],
   );
 }
@@ -195,13 +195,7 @@ export async function decideProposal(
   return { ok: true };
 }
 
-export async function deleteNote(userId: string, noteId: string): Promise<boolean> {
-  const rows = await sql<{ id: string }>("delete from memory_notes where id = $1 and user_id = $2 returning id", [
-    noteId,
-    userId,
-  ]);
-  return rows.length > 0;
-}
+export { deleteNote } from "./memory";
 
 export function hashToken(token: string): string {
   return createHash("sha256").update(token).digest("hex");

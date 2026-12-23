@@ -57,10 +57,11 @@ export async function dispatchGrokHandoff(input: {
   try {
     const claimed = await sql(
       `insert into grok_handoff_dispatches(memory_id,user_id,project,status)
-       select id,user_id,project,'pending' from memory_notes
+       select id,user_id,project,'pending' from active_memories
        where id=$1 and user_id=$2 and project=$3
        on conflict do nothing returning memory_id`, [input.memoryId,owner,input.project]);
     if (!claimed.length) return report("duplicate");
+    if ((await sql("select 1 from sky_pauses where user_id=$1 and agent='grok'",[owner])).length) return await finish("disabled");
     const config = handoffConfig();
     if (!config || process.env.GROK_HANDOFF_PAUSED === "yes") return await finish("disabled");
     if (project && !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(project)) return await finish("invalid_project");
@@ -86,6 +87,7 @@ export async function dispatchGrokHandoff(input: {
       );
     if (!budget.length) return await finish("limited");
     attempted = true;
+    if ((await sql("select 1 from sky_pauses where user_id=$1 and agent='grok'",[owner])).length) return await finish("disabled");
     const response = await fetch(config.url, {
       method:"POST",redirect:"error",signal:AbortSignal.timeout(TIMEOUT_MS),
       headers:{Authorization: `Bearer ${config.secret}`, "Content-Type":"application/json"},

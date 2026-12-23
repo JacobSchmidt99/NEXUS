@@ -1,5 +1,6 @@
 "use client";
 
+import { usePathname } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 
 type Account = { id: string; email: string };
@@ -35,6 +36,7 @@ const SessionContext = createContext<SessionContextValue | null>(null);
 const emptyBrain: BrainState = { notes: [], tokens: [], clients: [] };
 
 export function SessionProvider({ children }: { children: ReactNode }) {
+  const home = usePathname() === "/";
   const [user, setUser] = useState<Account | null>(null);
   const [brain, setBrain] = useState<BrainState | null>(null);
   const [loading, setLoading] = useState(true);
@@ -51,6 +53,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         setError(null);
         return;
       }
+      if (home) {setBrain(null);setError(null);return;}
       const brainResponse = await fetch("/api/brain", { cache: "no-store" });
       if (!brainResponse.ok) throw new Error("status");
       const payload = (await brainResponse.json()) as Partial<BrainState>;
@@ -65,17 +68,17 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [home]);
 
   useEffect(() => {
     void refresh();
   }, [refresh]);
 
   useEffect(() => {
-    if (!user) return;
-    const timer = window.setInterval(() => void refresh(), 15000);
+    if (!user || home) return;
+    const timer = window.setInterval(() => { if (!document.hidden) void refresh(); }, 60000);
     return () => window.clearInterval(timer);
-  }, [user, refresh]);
+  }, [user, refresh, home]);
 
   const value = useMemo(() => ({ user, brain, loading, error, refresh }), [user, brain, loading, error, refresh]);
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
