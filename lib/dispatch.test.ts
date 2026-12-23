@@ -423,4 +423,48 @@ test("bounded Grok reviews use one owner brief and a fresh key per round",async 
   await call('owner','pause_dispatcher',{mode:'on'});
   await call('codex','submit_result',{id:pausedRun.id,run:pausedRun.run,status:'completed',result:'While paused'});
   assert.equal(sent.length,before+1);
+
+  await call('owner','pause_dispatcher',{mode:'off'});
+  await sql("delete from dispatch_limits where bucket='grok-draft'");
+  await sql("delete from grok_handoff_budget where user_id='loop'");
+  await sql(`insert into memory_notes(id,user_id,body,project) values
+    ('brief0008','loop','Eight','nexus'),('brief0009','loop','Nine','nexus'),
+    ('brief0010','loop','Ten','nexus'),('brief0011','loop','Eleven','nexus')`);
+  assert.ok(await start('brief0008'));
+  await sql("update memory_notes set body='Changed' where id='brief0008'");
+  await assert.rejects(finish(),/closed/);
+  await assert.rejects(ask(),/Invalid/);
+
+  assert.ok(await start('brief0009'));
+  const pending=await ask();
+  await sql("update memory_notes set trashed_at=now() where id='brief0009'");
+  await sql("update memory_notes set trashed_at=null where id='brief0009'");
+  assert.equal(await call('codex','claim_task'),null);
+  assert.equal((await ask()).id,pending.id);
+  assert.equal((await ask()).state,'cancelled');
+
+  assert.ok(await start('brief0010'));
+  await ask();
+  await sql("update memory_notes set body='Edited packet' where id=$1",[sent.at(-1)]);
+  assert.equal(await call('codex','claim_task'),null);
+
+  assert.ok(await start('brief0011'));
+  await sql("update memory_notes set tags='seen' where id='brief0011'");
+  await ask();
+  const active=await call('codex','claim_task');
+  assert.ok(active);
+  const count=sent.length;
+  await sql("update memory_notes set project='other' where id='brief0011'");
+  await call('codex','submit_result',{id:active.id,run:active.run,status:'completed',result:'Keep this result'});
+  assert.equal(sent.length,count);
+  assert.equal((await sql("select id from dispatch_jobs where id=$1 and state='completed'",[active.id])).length,1);
+
+  await sql("insert into memory_notes(id,user_id,body,project) values ('brief0012','loop','Twelve','nexus')");
+  assert.ok(await start('brief0012'));
+  await ask();
+  const late=await call('codex','claim_task');
+  assert.ok(late);
+  await sql("update review_steps set created=now()-interval '25 hours' where brief_id='brief0012'");
+  await call('codex','submit_result',{id:late.id,run:late.run,status:'completed',result:'Expired review'});
+  assert.equal(sent.length,count+1);
 });

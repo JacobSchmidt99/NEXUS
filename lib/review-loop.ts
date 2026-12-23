@@ -36,8 +36,12 @@ export async function sendStep(owner:string, step:Step, outcome?:Outcome) {
     insert into review_steps(owner_id,brief_id,step,ticket,state)
     select $1,$2,$3,$4,$5 from active_memories m
     where m.user_id=$1 and m.id=$2 and lower(m.project)='nexus'
+      and ($3::integer=0 or exists(select 1 from review_steps prev
+        where prev.owner_id=m.user_id and prev.brief_id=m.id and prev.step=$3::integer-1
+          and prev.state='used' and prev.created>now()-interval '24 hours' for share))
       and not exists(select 1 from dispatch_control where owner_id=$1 and paused)
       and not exists(select 1 from sky_pauses where user_id=$1 and agent in ('grok','codex'))
+    for share of m
     on conflict do nothing returning ticket)
     insert into memory_notes(id,user_id,kind,project,source,tags,body)
     select ticket,$1,'fact','nexus','dispatcher',$6,$7 from issued returning id`,
@@ -85,7 +89,7 @@ export async function finishStep(owner:string,key:string,status:string,summary:s
 export async function returnReview(owner:string,key:string,outcome:Outcome) {
   if (!reviewEnabled(owner)) return;
   const [prior] = await sql<Step>(`select brief_id,step from review_steps
-    where owner_id=$1 and ticket=$2 and state='used' and step<3`,[owner,key.slice(7)]);
+    where owner_id=$1 and ticket=$2 and state='used' and step<3 and created>now()-interval '24 hours'`,[owner,key.slice(7)]);
   if (!prior) return;
   const sent = await sendStep(owner,{brief_id:prior.brief_id,step:prior.step+1},outcome);
   return sent && sent.handoff?.status || "blocked";

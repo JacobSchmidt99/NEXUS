@@ -10,6 +10,11 @@ job by itself. Only the dashboard can open a review, once per brief. Each
 round requires a fresh dispatcher key and a separate call by Grok. No new
 timer, API fallback or hosting service is required.
 
+Changing the brief or current packet text, moving it to another project, or
+trashing it cancels queued work. A running job can still save its result,
+but cannot start another round. Restoring the note does not restart work.
+Create a fresh brief to review revised instructions. Tag changes alone are safe.
+
 ### Enable after approval
 
 1. Verify a database backup and test migration 014 in staging. Deploy the
