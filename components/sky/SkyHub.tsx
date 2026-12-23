@@ -3,7 +3,7 @@ import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import {useSession} from '../session';
 import {MemoryModal} from '../Panel';
 import Field,{type Spot} from './Field';
-import {type Snapshot,type Note,type Options,type Agent,type Orbit,agents,age,author,colors,label,layout,names,options,title} from './model';
+import {type Snapshot,type Note,type Options,type Agent,type Orbit,agents,age,author,colors,label,layout,tags,type Coordinates,names,options,title} from './model';
 
 const icons={
  Sky:<><circle cx="5" cy="17" r="2"/><circle cx="11" cy="6" r="2"/><circle cx="19" cy="14" r="2"/><path d="m6 15 4-7m3 0 4 5"/></>,
@@ -20,12 +20,12 @@ function handoffs(data:Snapshot|null){
   const list:Entry[]=[];
   if(!data)return list;
   for(const n of data.notes){
-    const raw=n.tags.split(',').map(t=>t.trim());
+    const raw=tags(n.tags);
     if(raw.includes('handoff-result'))continue;
     for(const to of agents)if(raw.includes('for-'+to)){
       const status=raw.includes('handoff-completed')?'Answered':n.delivery==='sent'?'Delivered':
         n.delivery && n.delivery!=='pending'?'Waiting on you':'Queued';
-      list.push({id:n.id,from:n.source,to,target:raw.includes('handoff')?n.links[0]:n.id,preview:n.preview,status,created:n.created,job:false});
+      list.push({id:n.id,from:n.source,to,target:raw.includes('handoffs')?n.links[0]:n.id,preview:n.preview,status,created:n.created,job:false});
     }
   }
   for(const j of data.jobs){
@@ -50,6 +50,8 @@ function Sky({owner}:{owner:string}){
   const [spot,setSpot]=useState<(Spot&{id:string})|null>(null),[pinned,setPin]=useState(false);
   const [menu,setMenu]=useState(''),[toast,setToast]=useState(''),[error,setError]=useState('');
   const [adding,setAdding]=useState(false),[busy,setBusy]=useState(false),[trash,setTrash]=useState(false);
+  const locations=useRef<Spot[]>([]);
+  const [listPage,setListPage]=useState(0);
   const key='nexus.sky.'+owner;
   const [opts,setOpts]=useState<Options>(()=>{try{return {...defaults,...JSON.parse(localStorage.getItem(key)||'{}')}}catch{return defaults}});
   const timer=useRef(0),sequence=useRef(0),card=useRef<HTMLElement>(null),rail=useRef<HTMLElement>(null),pop=useRef<HTMLElement>(null);
@@ -68,15 +70,16 @@ function Sky({owner}:{owner:string}){
       const next=await read(old&&!force?'?version='+encodeURIComponent(old.version):'');
       if(next.notes===null&&old)next.notes=old.notes;
       let more=next.more;
-      while(more && sequence.current===turn){
-        const page=await read('?offset='+next.notes.length);
+      while(more && next.notes.length<2000 && sequence.current===turn){
+        const cursor=next.notes[next.notes.length-1];
+        const page=await read('?'+new URLSearchParams({before:cursor.created,id:cursor.id}));
         if(page.version!==next.version)throw Error();
         next.notes.push(...page.notes);more=page.more;
       }
       if(sequence.current!==turn)return;
       if(old&&old.notes!==next.notes){
         const known=new Set(old.notes.map(n=>n.id));
-        const arrived=next.notes.filter(n=>!known.has(n.id)&&!old.trash.some(t=>t.id===n.id)&&agents.includes(author(n.source) as Agent));
+        const arrived=next.notes.filter(n=>(!old.notes.length||Date.parse(n.created)>=Date.parse(old.notes[0].created))&&!known.has(n.id)&&!old.trash.some(t=>t.id===n.id)&&agents.includes(author(n.source) as Agent));
         if(arrived.length){
           setShots(arrived.map(n=>n.id));say(label(arrived[0].source)+' saved a memory'+(arrived.length>1?' · '+(arrived.length-1)+' more':''));
         }
@@ -85,16 +88,30 @@ function Sky({owner}:{owner:string}){
     }catch{if(sequence.current===turn)setError('Could not refresh the sky.')}
   },[owner,refresh,say]);
   useEffect(()=>{
-    let checked=Date.now();
-    function tick(){if(!document.hidden && Date.now()-checked>=59950){checked=Date.now();void load()}}
-    void load();const interval=window.setInterval(tick,60000);
-    document.addEventListener('visibilitychange',tick);
-    return ()=>{sequence.current++;document.removeEventListener("visibilitychange",tick);clearInterval(interval);clearTimeout(timer.current)};
+    let check=0, last=0;
+    function poll(){
+      window.clearTimeout(check);
+      if(document.hidden)return;
+      const due=last+60000-Date.now();
+      if(due>0){check=window.setTimeout(poll,due);return}
+      last=Date.now();void load();
+      check=window.setTimeout(poll,60000);
+    }
+    poll();
+    document.addEventListener('visibilitychange',poll);
+    return ()=>{sequence.current++;document.removeEventListener('visibilitychange',poll);clearTimeout(check);clearTimeout(timer.current)};
   },[load]);
-  const notes=data?.notes||empty,sky=useMemo(()=>layout(notes),[notes]);
+  const notes=data?.notes||empty;
+  const coordinates=useRef<Coordinates>(new Map());
+  const sky=useMemo(()=>layout(notes,coordinates.current),[notes]);
+  useEffect(()=>{
+    if(notes.length)coordinates.current=new Map(sky.points.map(p=>[p.n.id,{x:p.x,y:p.y}]));
+  },[sky,notes]);
   const focus=spot?sky.index.get(spot.id)??-1:-1,point=sky.points[focus];
   const active=point?'':over||tag,q=query.toLowerCase().trim();
   const matches=useMemo(()=>sky.points.flatMap((p,i)=>!q||p.search.includes(q)?[i]:[]),[sky,q]);
+  const lastPage=Math.max(0,Math.ceil(matches.length/50)-1);
+  const current=Math.min(listPage,lastPage);
   const lit=useMemo(()=>point?new Set([focus,...point.keys.flatMap(k=>sky.groups.get(k)||[])]):
     active?new Set(sky.groups.get(active)):q?new Set(matches):null,[sky,focus,point,active,q,matches]);
   useEffect(()=>{if(tag&&!sky.groups.has(tag))setTag('')},[tag,sky]);
@@ -120,7 +137,10 @@ function Sky({owner}:{owner:string}){
     if(notes[p.i])setSpot({...p,id:notes[p.i].id});
   }
   function closeCard(){clear();document.querySelector<HTMLCanvasElement>('.sk canvas[tabindex]')?.focus()}
-  function closePanel(){open('Sky');rail.current?.querySelector('button')?.focus()}
+  function closePanel(){
+    const activeButton=rail.current?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]');
+    open('Sky');activeButton?.focus();
+  }
   useEffect(()=>{
     if(pinned&&!point){setPin(false);setSpot(null)}
     if(pinned&&point)card.current?.focus({preventScroll:true});
@@ -149,7 +169,7 @@ function Sky({owner}:{owner:string}){
         previous.current=updated;setData(updated);
       }
       if(result.handoff)message=result.handoff.status==='sent'?'Delivered to Grok':result.handoff.manual_prompt||'Check delivery';
-      say(message);await load(true);
+      say(message);await load();
     }catch{say('Unable to confirm. Refresh before retrying.')}finally{setBusy(false)}
   }
   function chooseTag(k:string){setTag(tag===k?'':k);setQuery('');setOver('');open('Sky')}
@@ -161,17 +181,17 @@ function Sky({owner}:{owner:string}){
   return <>
   <main className="sk">
     <Field sky={sky} lit={lit} focus={focus} tag={active} opts={opts} orbits={orbits} shots={shots} pinned={pinned}
-      select={select} hover={hover}/>
-    <header><b>NEXUS</b><span>{data?notes.length+' memories · '+sky.groups.size+' constellations':'Looking for memories…'}</span>
+      select={select} hover={hover} locations={locations}/>
+    <header><b>NEXUS</b><span>{data?data.total+' memories · '+sky.groups.size+' constellations':'Looking for memories…'}{data&&data.total>notes.length&&<a href="/brain">+{data.total-notes.length} older</a>}</span>
       <label><span role="status">{q?matches.length?matches.length+' matches':'No matches':''}</span>
-        <input type="search" placeholder="Find a star" aria-label="Find a star" value={query} onChange={e=>{clear();setTag('');setOver('');setQuery(e.target.value)}}
-          onKeyDown={e=>{if(e.key==='Enter'&&matches.length)select({i:matches[0],x:innerWidth*.5,y:innerHeight*.45})}}/>
+        <input type="search" placeholder="Find a star" aria-label="Find a star" value={query} onChange={e=>{clear();setTag('');setOver('');setListPage(0);setQuery(e.target.value)}}
+          onKeyDown={e=>{if(e.key==='Enter'&&matches.length)select(locations.current[matches[0]]??null)}}/>
       </label>
     </header>
     <nav ref={rail} className="sk-rail" aria-label="Sections">
-      {(Object.keys(icons) as Panel[]).map(k=><button key={k} aria-pressed={panel===k} title={k} aria-label={k}
+      {(Object.keys(icons) as Panel[]).map(k=><button key={k} aria-pressed={panel===k} title={k} aria-label={waiting&&k==='Handoffs'?'Handoffs, needs attention':k}
         onClick={()=>{open(panel===k?'Sky':k);if(k==='Sky'){setTag('');setQuery('')}}}>
-        <svg viewBox="0 0 24 24" aria-hidden="true">{icons[k]}</svg>{waiting&&k==='Handoffs'&&<i aria-label="Needs attention"/>}
+        <svg viewBox="0 0 24 24" aria-hidden="true">{icons[k]}</svg>{waiting&&k==='Handoffs'&&<i aria-hidden="true"/>}
       </button>)}
     </nav>
     {panel==='Sky'&&<>
@@ -185,22 +205,37 @@ function Sky({owner}:{owner:string}){
     {panel!=='Sky'&&<aside ref={pop} tabIndex={-1} aria-label={panel} className="sk-panel">
       <div className="sk-top"><h2>{trash?'Trash':panel}</h2><button aria-label="Close panel" onClick={closePanel}>×</button></div>
       {panel==='Memories'&&<>
+        <a href="/brain">All memories (list)</a>
+        {data&&data.total>notes.length&&<p>The sky shows the newest {notes.length} memories. Search the complete history in the list.</p>}
         <div className="sk-actions"><button onClick={()=>setTrash(!trash)}>{trash?'Back to memories':'Trash · '+data?.trash.length}</button>
           <button onClick={()=>setAdding(true)}>＋ Add memory</button></div>
         {trash?<><p>Restore memories within 30 days.</p>{data?.trash.map(t=><article key={t.id}>{t.title}
           <p>Expires {new Date(t.expires).toLocaleDateString()}</p><button disabled={busy} onClick={()=>act('restore',{id:t.id},'Memory restored')}>Restore</button></article>)}</>:
         <><details className="sk-mobile"><summary>Constellations</summary><div className="sk-tags">{tagList()}</div></details>
         {!matches.length&&<p>{q?'No matches':'No memories yet.'}</p>}
-        {matches.map(i=>{const p=sky.points[i];return <button className="sk-row" key={p.n.id} onClick={()=>select({i,x:innerWidth*.5+p.x*innerWidth*.25,y:innerHeight*(.5+p.y*.33)})}>
-          {p.caption}<small>{label(p.n.source)} · {age(p.n.created)}</small><small>{p.keys.join(' · ')}</small></button>})}</>}
+        {matches.slice(current*50,current*50+50).map(i=>{
+          const p=sky.points[i];
+          return <div key={p.n.id}>
+            <button className="sk-row" onClick={()=>select(locations.current[i]??null)}>
+              {p.caption}<small>{label(p.n.source)} · {age(p.n.created)}</small><small>{p.keys.join(' · ')}</small>
+            </button>
+            <a className="sk-edit" href={'/brain?note='+encodeURIComponent(p.n.id)}>Open full memory / Edit</a>
+          </div>
+        })}
+        {lastPage>0&&<nav className="sk-pages" aria-label="Memory pages">
+          <button disabled={!current} onClick={()=>{setListPage(current-1);pop.current?.scrollTo(0,0)}}>Previous</button>
+          {current+1} / {lastPage+1}
+          <button disabled={current===lastPage} onClick={()=>{setListPage(current+1);pop.current?.scrollTo(0,0)}}>Next</button>
+        </nav>}</>}
+
       </>}
       {panel==='Agents'&&<>
         <p>{data?.live?'Live dispatcher enabled.':'Live dispatcher off. Allowing a route here does not enable the server.'} The Windows runner checks in every 60 seconds while idle. After 180 seconds offline, new reviews need a manual prompt.</p>
         {people.map(({a,status,paused,task})=><article key={a}><strong style={{color:colors[a]}}>{names[a]}</strong> · {status}
           {task!==status&&<p>{task.slice(0,150)}</p>}
           {a==='codex'&&data?.live&&!data.online&&!paused&&status==='Resting'&&<p>Runner offline. Ask ChatGPT manually.</p>}
-          <Toggle text={'Allow '+names[a]+' dispatch'} on={!paused} disabled={busy||!data} change={()=>act('pause',{agent:a,paused:!paused},names[a]+(paused?' allowed':' paused'))}/></article>)}
-        <p>Pausing stops new automatic dispatches. Existing runs can finish. Grok uses its own tagged delivery route.</p>
+          <Toggle text={a==='chatgpt'?'Allow requests from ChatGPT':'Allow '+names[a]+' dispatch'} on={!paused} disabled={busy||!data} change={()=>act('pause',{agent:a,paused:!paused},names[a]+(paused?' allowed':' paused'))}/></article>)}
+        <p>Pausing stops new automatic dispatches. Existing runs can finish. Grok uses its own tagged delivery route. ChatGPT can request work on configured routes. Tagged notes for ChatGPT need manual pickup.</p>
       </>}
       {panel==='Handoffs'&&<>
         <p>Queued notes are available to the recipient in NEXUS. A tag alone does not confirm delivery.</p>
@@ -227,10 +262,12 @@ function Sky({owner}:{owner:string}){
       <h2>{point.caption}</h2><p>{point.n.preview}</p>
       <small>{label(point.n.source)} · {age(point.n.created)} · {Math.max(0,(lit?.size||1)-1)} related</small>
       {pinned&&<div className="sk-actions">
-        {!menu?<><button onClick={()=>setMenu('send')}>Send to agent</button>
+        {!menu?<><a className="sk-edit" href={'/brain?note='+encodeURIComponent(point.n.id)}>Open full memory / Edit</a><button onClick={()=>setMenu('send')}>Send to agent</button>
           <button onClick={async()=>{const id='id:'+point.n.id;try{await navigator.clipboard.writeText(id);say('Memory ID copied')}catch{say(id)}}}>Copy ID</button>
           <button className="sk-red" onClick={()=>setMenu('trash')}>Delete</button></>:
-        menu==='send'?<>{agents.filter(a=>a!=='codex'&&a!==author(point.n.source)).map(a=><button key={a} disabled={busy}
+        menu==='send'?<>
+          {author(point.n.source)!=='grok'&&<span>Choosing Grok can notify it immediately when its webhook is enabled.</span>}
+          {agents.filter(a=>a!=='codex'&&a!==author(point.n.source)).map(a=><button key={a} disabled={busy}
           onClick={()=>act('send',{agent:a,id:point.n.id},'Queued for '+names[a])}>{names[a]}</button>)}<button onClick={()=>setMenu('')}>Back</button></>:
         <><span>Move this memory to Trash for all agents? You have 30 days to restore it.</span><button onClick={()=>setMenu('')}>Keep it</button>
           <button className="sk-red" disabled={busy} onClick={()=>act('trash',{id:point.n.id},'Moved to Trash · Restore in Memories')}>Delete</button></>}

@@ -4,7 +4,7 @@ import {type Sky,type Options,type Orbit} from './model';
 
 export type Spot={i:number;x:number;y:number};
 type Props={sky:Sky;lit:Set<number>|null;focus:number;tag:string;opts:Options;orbits:Orbit[];
-  shots:string[];pinned:boolean;hover:(p:Spot|null)=>void;select:(p:Spot|null)=>void};
+  shots:string[];pinned:boolean;hover:(p:Spot|null)=>void;select:(p:Spot|null)=>void;locations:{current:Spot[]}};
 const tau=Math.PI*2, gold='#ead7a8';
 export default function Field(props:Props){
   const canvas=useRef<HTMLCanvasElement>(null);
@@ -12,12 +12,17 @@ export default function Field(props:Props){
   useEffect(()=>{state.current=props;wake.current()});
   useEffect(()=>{
     const el=canvas.current!, c=el.getContext('2d')!,bg=document.createElement('canvas');
+    bg.setAttribute('aria-hidden','true');
+    bg.style.pointerEvents='none';
+    el.before(bg);
     const still=matchMedia('(prefers-reduced-motion: reduce)');
     // Separate composited star layers animate without rebuilding 1,000 paths per frame.
+    let iDelay=0;
     const layers=Array.from({length:4},()=>{
       const node=document.createElement('canvas');
       node.setAttribute('aria-hidden','true');
       node.style.pointerEvents='none';
+      node.className='sk-depth';node.style.animationDelay=(-iDelay++*1.1)+'s';
       el.after(node);
       return {node,ctx:node.getContext('2d')!,dx:0,dy:0};
     });
@@ -39,7 +44,7 @@ export default function Field(props:Props){
       ctx.drawImage(tile,x-r,y-r,r*2,r*2);
     }
     function resize(){
-      w=el.clientWidth;h=el.clientHeight;d=devicePixelRatio||1;
+      w=el.clientWidth;h=el.clientHeight;d=Math.min(devicePixelRatio||1,2);
       bg.width=el.width=Math.round(w*d);bg.height=el.height=Math.round(h*d);
       activity.width=el.width;activity.height=el.height;
       fx.setTransform(d,0,0,d,0,0);
@@ -58,8 +63,7 @@ export default function Field(props:Props){
         b.fillStyle='rgba(202,215,243,'+(.09+rnd()*.4)+')';
         const r=.4+rnd()*.9;b.fillRect(rnd()*w,rnd()*h,r,r);
       }
-      el.style.backgroundImage='url('+bg.toDataURL()+')';
-      el.style.backgroundSize='100% 100%';
+
       dirty=true;
       schedule();
     }
@@ -74,7 +78,7 @@ export default function Field(props:Props){
       if(prev && prev.sky!==sky && !off){
         prev.sky.points.forEach((p,i)=>{if(!index.has(p.n.id)&&positions[i])exit.push({...positions[i],at:now})});
       }
-      if(s.shots!==prev?.shots)shotTime=now;
+      if(s.shots!==prev?.shots)shotTime=off?-2000:now;
       prev=s;
       const fade=off?1:Math.min(1,(now-start)/300);
       if(finishing||fade<1 && (from||lit))dirty=true;
@@ -86,11 +90,10 @@ export default function Field(props:Props){
       c.globalAlpha=1;
       const left=Math.floor(cx-rx-32),top=Math.floor(cy-ry-32);
       layers.forEach((layer,i)=>{
-        const phase=i*1.57,depth=(i+1)*.25;
-        layer.dx=off?0:Math.cos(t*.52+phase)+mx*depth*10;
-        layer.dy=off?0:Math.sin(t*.6+phase)+my*depth*10;
+        const depth=(i+1)*.25;
+        layer.dx=off?0:mx*depth*10;
+        layer.dy=off?0:my*depth*10;
         layer.node.style.transform='translate3d('+layer.dx+'px,'+layer.dy+'px,0)';
-        layer.node.style.opacity=String(off?1:.85+.15*Math.sin(t*1.7+phase));
         if(!dirty)return;
         const width=Math.ceil(2*rx+64),height=Math.ceil(2*ry+64);
         Object.assign(layer.node.style,{left:left+'px',top:top+'px',width:width+'px',height:height+'px'});
@@ -106,6 +109,7 @@ export default function Field(props:Props){
         positions[i].x=cx+rx*p.x+layer.dx;
         positions[i].y=cy+ry*p.y+layer.dy;
       });
+      s.locations.current=positions;
       // Skip painting idle paths while the GPU animates the star layers.
       // Repaint for pointer parallax, focus transitions, live work and arrivals.
       if(!baseReady){
@@ -190,7 +194,9 @@ export default function Field(props:Props){
       exit=exit.filter(p=>!off&&now-p.at<800);
       for(const p of exit){const k=(now-p.at)/800;fx.globalAlpha=1-k;glow(p.x,p.y,14+24*k,gold,fx)}
       fx.globalAlpha=1;
-      if(!off)schedule();
+      const animatedOrbit=opts.orbits&&s.orbits.some(o=>index.has(o.id));
+      const incoming=opts.shots&&s.shots.length>0&&now-shotTime<1650;
+      if(!off&&!document.hidden&&(animatedOrbit||incoming||exit.length||now-start<780))schedule();
     }
     function hit(e:PointerEvent|MouseEvent){
       let nearest:Spot|null=null,dist=18;
@@ -198,7 +204,7 @@ export default function Field(props:Props){
       return nearest;
     }
     function move(e:PointerEvent){
-      baseReady=false;mx=e.clientX/w*2-1;my=e.clientY/h*2-1;
+      if(!still.matches&&!state.current.pinned){schedule();baseReady=false;mx=e.clientX/w*2-1;my=e.clientY/h*2-1;}
       if(e.pointerType==='touch')return;
       const p=hit(e);el.style.cursor=p?'pointer':'default';
       if(!state.current.pinned && (p?.i??-1)!==state.current.focus)state.current.hover(p?{...p}:null);
@@ -218,9 +224,13 @@ export default function Field(props:Props){
       s.hover({...positions[i]});
     }
     el.onpointermove=move;el.onpointerleave=leave;el.onclick=click;el.onkeydown=key;
-    still.addEventListener('change',schedule);window.addEventListener('resize',resize);wake.current=schedule;resize();
-    return ()=>{activity.remove();for(const layer of layers)layer.node.remove();cancelAnimationFrame(frame);window.removeEventListener('resize',resize);still.removeEventListener('change',schedule);
+    let timer=0;
+    function resized(){clearTimeout(timer);timer=window.setTimeout(resize,150)}
+    function resume(){baseReady=false;schedule()}
+    document.addEventListener('visibilitychange',resume);
+    still.addEventListener('change',resume);window.addEventListener('resize',resized);wake.current=schedule;resize();
+    return ()=>{clearTimeout(timer);bg.remove();activity.remove();document.removeEventListener('visibilitychange',resume);for(const layer of layers)layer.node.remove();cancelAnimationFrame(frame);window.removeEventListener('resize',resized);still.removeEventListener('change',resume);
       el.onpointermove=el.onpointerleave=el.onclick=el.onkeydown=null};
   },[]);
-  return <canvas ref={canvas} tabIndex={0} role="img" aria-label="Memory sky. Use arrow keys to explore stars and Enter to open a memory." />;
+  return <canvas ref={canvas} tabIndex={0} role="group" aria-roledescription="interactive star field" aria-label="Memory sky. Use arrow keys to explore stars and Enter to open a memory." />;
 }

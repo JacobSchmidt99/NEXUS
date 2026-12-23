@@ -82,3 +82,10 @@
  .sk-toast:not(:empty){top:85px;width:max-content}
 }
 @media(prefers-reduced-motion:reduce){.sk *,.sk *:before{animation:none!important;transition:none!important}}
+
+.sk .sk-depth{animation:sk-drift 5s ease-in-out infinite alternate}
+@keyframes sk-drift{from{opacity:.76;translate:-1px 0}to{opacity:1;translate:1px 1px}}
+@media(prefers-reduced-motion:reduce){.sk .sk-depth{animation:none}}
+.sk .sk-edit{font-size:12px;border:0;background:transparent;color:var(--gold)}
+.sk .sk-pages{margin-top:14px;display:flex;align-items:center;justify-content:space-between}
+.sk header a{pointer-events:auto;padding:2px 6px;color:var(--gold)}

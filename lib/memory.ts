@@ -49,7 +49,7 @@ function cleanTags(value: string): string {
 }
 
 const NOTE_SELECT =
-  "select id, body, kind, project, tags, source, created_at::text as created_at, updated_at::text as updated_at from memory_notes";
+  "select id, body, kind, project, tags, source, created_at::text as created_at, updated_at::text as updated_at from active_memories";
 
 export async function listNotes(userId: string): Promise<MemoryRecord[]> {
   return sql<MemoryRecord>(`${NOTE_SELECT} where user_id = $1 order by updated_at desc`, [userId]);
@@ -162,7 +162,7 @@ export async function completeHandoff(userId: string, id: string): Promise<Memor
   const tags = cleanTags([...tagTokens(row.tags), "handoff-completed"].join(", "));
   if (!hasTag(tags, "handoff-completed")) return { error: "Tags are too long to mark this handoff completed." };
   const updated = await sql<MemoryRecord>(
-    `update memory_notes set tags = $1, updated_at = now() where id = $2 and user_id = $3
+    `update memory_notes set tags = $1, updated_at = now() where id = $2 and user_id = $3 and trashed_at is null
      returning id, body, kind, project, tags, source, created_at::text as created_at, updated_at::text as updated_at`,
     [tags, row.id, userId],
   );
@@ -221,7 +221,7 @@ export async function updateNote(
   const body = input.content.trim();
   if (!body || tooLong(body)) return false;
   const rows = await sql<{ id: string }>(
-    "update memory_notes set body = $1, kind = $2, project = $3, tags = $4, updated_at = now() where id = $5 and user_id = $6 returning id",
+    "update memory_notes set body = $1, kind = $2, project = $3, tags = $4, updated_at = now() where id = $5 and user_id = $6 and trashed_at is null returning id",
     [body, cleanKind(input.kind ?? "fact"), clip(input.project ?? "", 80), cleanTags(input.tags ?? ""), id, userId],
   );
   return rows.length > 0;
@@ -270,8 +270,8 @@ export async function decideProposal(
 }
 
 export async function deleteNote(userId: string, noteId: string): Promise<boolean> {
-  const rows = await sql<{ id: string }>(`with moved as (delete from memory_notes where id=$1 and user_id=$2 returning *),
-    saved as (insert into sky_trash(id,user_id,note) select id,user_id,to_jsonb(moved) from moved returning id)
+  const rows = await sql<{ id: string }>(`with saved as (
+      update memory_notes set trashed_at=now() where id=$1 and user_id=$2 and trashed_at is null returning id)
     insert into sky_audit(actor,memory_id,action) select $2,id,'trash' from saved returning memory_id as id`, [noteId, userId]);
   return rows.length > 0;
 }

@@ -76,7 +76,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!user || home) return;
-    const timer = window.setInterval(() => void refresh(), 15000);
+    const timer = window.setInterval(() => { if (!document.hidden) void refresh(); }, 60000);
     return () => window.clearInterval(timer);
   }, [user, refresh, home]);
 

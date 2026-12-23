@@ -57,7 +57,7 @@ export async function dispatchGrokHandoff(input: {
   try {
     const claimed = await sql(
       `insert into grok_handoff_dispatches(memory_id,user_id,project,status)
-       select id,user_id,project,'pending' from memory_notes
+       select id,user_id,project,'pending' from active_memories
        where id=$1 and user_id=$2 and project=$3
        on conflict do nothing returning memory_id`, [input.memoryId,owner,input.project]);
     if (!claimed.length) return report("duplicate");
