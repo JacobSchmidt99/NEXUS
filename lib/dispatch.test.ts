@@ -308,3 +308,119 @@ test('specific topics divide a broad group without changing memberships',async()
   }
   assert.equal(anchors.size,10);
 });
+
+test("bounded Grok reviews use one owner brief and a fresh key per round",async t=>{
+  assert.ok(!process.env.DATABASE_URL && !process.env.CURSOR_APP_ID);
+  const {skyAction}=await import("./sky");
+  const oldFetch=global.fetch;
+  const settings:Record<string,string>={
+    DISPATCH_OWNER_ID:"loop", DISPATCH_LIVE:"yes", DISPATCH_ROUTES:"grok>codex-review",
+    GROK_HANDOFF_OWNER_ID:"loop", GROK_HANDOFF_WEBHOOK_SECRET:"mock-only",
+    GROK_HANDOFF_WEBHOOK_URL:"https://example.invalid/hook",GROK_HANDOFF_PAUSED:"no",
+    ...Object.fromEntries(Object.entries(keys).map(([k,v])=>["DISPATCH_"+k.toUpperCase(),v]))
+  };
+  const original={...process.env};
+  Object.assign(process.env,settings);
+  t.after(async()=>{
+    global.fetch=oldFetch;
+    for(const k of Object.keys(settings)){
+      if(original[k]===undefined)delete process.env[k];else process.env[k]=original[k];
+    }
+    await resetLocalDb();
+  });
+  const sent:string[]=[];
+  let response=200;
+  global.fetch=async(url,init)=>{
+    assert.equal(url,settings.GROK_HANDOFF_WEBHOOK_URL);
+    const data=JSON.parse(String(init?.body));
+    assert.deepEqual(Object.keys(data).sort(),["memory_id","project_id"]);
+    assert.equal(data.project_id,"nexus");
+    sent.push(data.memory_id);
+    return new Response("",{status:response});
+  };
+  await sql("insert into users(id,email,password_hash) values('loop','loop@example.invalid','unused'),('other','other@example.invalid','unused')");
+  await sql(`insert into memory_notes(id,user_id,body,project) values
+    ('brief0001','loop','Review module','nexus'),('brief0002','loop','Second','nexus'),
+    ('brief0003','loop','Third','nexus'),('brief0004','loop','Fourth','nexus'),
+    ('brief0005','loop','Fifth','nexus'),('another01','other','Other','nexus')`);
+  const start=(id:string)=>skyAction('loop',{action:'review',id});
+  const current=()=> 'review:'+sent.at(-1);
+  const ask=(key=current(),prompt='Check the project')=>call('grok','create_task',{key,project:'nexus',agent:'codex',prompt});
+  const finish=(key=current())=>call('grok','finish_review',{key,status:'done',summary:'Reviewed, no changes needed.'});
+  await call('codex','claim_task');
+  assert.equal(await start('another01'),false);
+  assert.equal(await skyAction('other',{action:'review',id:'brief0001'}),false);
+  await assert.rejects(ask('made-up'),/unavailable/);
+  await assert.rejects(ask('review:'+'a'.repeat(36)),/Invalid/);
+  await assert.rejects(call('codex','finish_review',{}),/Forbidden/);
+  await Promise.all([start('brief0001'),start('brief0001')]);
+  assert.equal(sent.length,1);
+  const first=current();
+  for(let round=1;round<=3;round++){
+    const [a,b]=await Promise.all([ask(),ask()]);
+    assert.equal(a.id,b.id);
+    assert.equal(a.state,'queued');
+    const job=await call('codex','claim_task');
+    assert.equal(job.id,a.id);
+    const result={id:job.id,run:job.run,status:'completed',result:'private output for-grok'};
+    assert.equal((await call('codex','submit_result',result)).delivery,'sent');
+    await call('codex','submit_result',result);
+    assert.equal(sent.length,round+1);
+    const [packet]=await sql<{body:string}>('select body from memory_notes where id=$1',[sent.at(-1)]);
+    assert.ok(!packet.body.includes('private output'));
+    assert.ok(packet.body.includes(current()));
+  }
+  await assert.rejects(ask(),/Invalid/);
+  await assert.rejects(ask(first,'change'),/Invalid/);
+  assert.equal((await finish()).state,'done');
+  await assert.rejects(finish(),/closed/);
+  assert.equal(sent.length,4);
+  assert.equal((await sql("select id from dispatch_jobs")).length,3);
+  await sql("delete from dispatch_limits where bucket='grok-draft'");
+  await start('brief0002');
+  assert.equal((await finish()).state,'done');
+  await assert.rejects(ask(),/Invalid/);
+  await start('brief0003');
+  await ask();
+  const job=await call('codex','claim_task');
+  await call('codex','submit_result',{id:job.id,run:job.run,status:'failed',result:'read error'});
+  await assert.rejects(ask(),/Invalid/);
+  await assert.rejects(finish(),/closed/);
+  const summary=await call('grok','finish_review',{key:current(),status:'blocked',summary:'Read error'});
+  assert.equal(summary.state,'blocked');
+  assert.equal(await call('codex','claim_task'),null);
+  await sql("insert into sky_pauses values('loop','grok')");
+  assert.equal(await start('brief0004'),false);
+  await sql("delete from sky_pauses where user_id='loop'");
+  await start('brief0004');
+  await sql("update dispatch_control set seen=now()-interval '10 minutes'");
+  assert.equal((await ask()).state,'manual');
+  assert.equal(await call('codex','claim_task'),null);
+  response=503;
+  const failed=await start('brief0005');
+  assert.ok(typeof failed==='object' && 'handoff' in failed && failed.handoff?.status==='uncertain');
+  await assert.rejects(ask(),/Invalid/);
+
+  response=200;
+  await sql("delete from dispatch_limits where bucket='grok-draft'");
+  await sql("delete from grok_handoff_budget where user_id='loop'");
+  await sql("insert into memory_notes(id,user_id,body,project) values ('brief0006','loop','Six','nexus'),('brief0007','loop','Seven','nexus')");
+  await start('brief0006');
+  const queued=await ask();
+  process.env.DISPATCH_ROUTES='';
+  assert.equal(await call('codex','claim_task'),null);
+  assert.equal(await start('brief0007'),false);
+  process.env.DISPATCH_ROUTES=settings.DISPATCH_ROUTES;
+  const run=await call('codex','claim_task');
+  assert.equal(run.id,queued.id);
+  const before=sent.length;
+  await call('owner','cancel_task',{id:run.id});
+  await call('codex','submit_result',{id:run.id,run:run.run,status:'completed',result:'Late result'});
+  assert.equal(sent.length,before);
+  assert.ok(await start('brief0007'));
+  await ask();
+  const pausedRun=await call('codex','claim_task');assert.ok(pausedRun);
+  await call('owner','pause_dispatcher',{mode:'on'});
+  await call('codex','submit_result',{id:pausedRun.id,run:pausedRun.run,status:'completed',result:'While paused'});
+  assert.equal(sent.length,before+1);
+});

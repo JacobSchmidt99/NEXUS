@@ -1,9 +1,11 @@
+import { boundedRoute, reviewEnabled, takeStep, finishStep, returnReview } from "./review-loop";
 import { randomUUID } from "node:crypto";
 import { sql } from "./db";
 import { readLimitedText } from "./limit";
 
 const tools = {
   create_task: "key project agent prompt",
+  finish_review: "key status summary",
   dispatch_task: "id",
   list_tasks: "",
   get_task_status: "id",
@@ -16,7 +18,7 @@ const tools = {
 };
 const permissions: Record<string, string[]> = {
   owner: Object.keys(tools).filter(
-    (k) => !["claim_task", "submit_result"].includes(k),
+    (k) => !["claim_task", "submit_result", "finish_review"].includes(k),
   ),
   grok: ["create_task"],
   chatgpt: ["create_task"],
@@ -29,6 +31,7 @@ type Job = {
   id: string;
   owner_id: string;
   proposer: string;
+  request_key: string;
   project: string;
   agent: string;
   state: string;
@@ -235,8 +238,15 @@ async function execute(owner: string, role: string, name: string, a: Args) {
       return null;
     const [j] = await sql<Job>(
       `update dispatch_jobs set run=$2,state='running',deadline=now()+interval '30 minutes'
-   where id=(select id from dispatch_jobs where owner_id=$1 and agent='codex' and state='queued' order by created limit 1) and state='queued' and not exists (select 1 from sky_pauses where user_id=$1 and agent='codex') returning *`,
-      [owner, randomUUID()],
+   where id=(select id from dispatch_jobs j
+     where owner_id=$1 and agent='codex' and state='queued'
+       and (proposer<>'grok' or request_key not like 'review:%' or
+         ($3::boolean and exists(select 1 from review_steps s
+           join active_memories m on m.id=s.brief_id and m.user_id=s.owner_id
+           where s.owner_id=j.owner_id and s.ticket=substring(j.request_key from 8)
+             and s.state='used' and s.created>now()-interval '24 hours')))
+     order by created limit 1) and state='queued' and not exists (select 1 from sky_pauses where user_id=$1 and agent='codex') returning *`,
+      [owner, randomUUID(), reviewEnabled(owner) && !control.stopped.includes("grok")],
     );
     return j ?? null;
   }
@@ -246,6 +256,28 @@ async function execute(owner: string, role: string, name: string, a: Args) {
       ? available
       : live && config && process.env.DISPATCH_CLAUDE;
   let id: string;
+  if (role === "grok" && (boundedRoute() || name === "finish_review" ||
+      (typeof a.key === "string" && a.key.trim().startsWith("review:")))) {
+    const key = field(a, "key");
+    if (!reviewEnabled(owner) || !/^review:[a-f0-9-]{36}$/.test(key) ||
+        control.paused || control.stopped.includes("grok")) reject("Review unavailable");
+    if (name === "finish_review") {
+      const status = field(a, "status");
+      if (!["done","blocked"].includes(status)) reject("Expected done or blocked");
+      const note = await finishStep(owner,key,status,field(a,"summary",1200));
+      if (!note) reject("Review already closed or unavailable");
+      return {state:status,id:note.id};
+    }
+    if (name !== "create_task" || a.project !== "nexus" || a.agent !== "codex" ||
+        blocked || control.stopped.includes("codex")) reject("Review blocked");
+    if (!(await limit(owner, "grok-draft", 10))) reject("Draft rate limit");
+    const prompt = field(a, "prompt", 4000);
+    const task = await takeStep(owner,key,prompt,available);
+    if (!task) reject("Invalid, expired or used review key");
+    if (task.state === "manual") return {...task,manual_prompt:
+      "Windows runner offline. Ask ChatGPT manually. No automatic replay.\n"+prompt};
+    return task;
+  }
   if (name === "create_task") {
     const agent = field(a, "agent"),
       key = field(a, "key"),
@@ -347,10 +379,13 @@ async function execute(owner: string, role: string, name: string, a: Args) {
     const result = field(a, "result", 18000).replaceAll("\u0000","").trim();
     if (!result) reject("Invalid run");
     if (j.state === a.status && j.result === result) return { state: j.state };
-    const rows = await sql(
-      `with done as (update dispatch_jobs set state=$4,result=$5 where owner_id=$1 and id=$2 and run=$3 and state in ${active} returning *)
+    const rows = await sql<{id:string;old_state:string}>(
+      `with prior as (
+      select id,state from dispatch_jobs where owner_id=$1 and id=$2 and run=$3 and state in ${active} for update
+    ), done as (update dispatch_jobs j set state=$4,result=$5 from prior
+      where j.id=prior.id returning j.*,prior.state as old_state), saved as (
     insert into memory_notes(id,user_id,body,kind,project,tags,source)
-    select $6,owner_id,'Task '||id||' ['||state||'] '||result,'fact',project,'dispatcher,handoff-result',agent from done returning id`,
+    select $6,owner_id,'Task '||id||' ['||state||'] '||result,'fact',project,'dispatcher,handoff-result',agent from done returning id) select saved.id,done.old_state from saved,done`,
       [...pair, j.run, a.status, result, randomUUID()],
     );
     if (!rows.length) reject("Run closed");
@@ -358,6 +393,15 @@ async function execute(owner: string, role: string, name: string, a: Args) {
       await sql("update dispatch_control set seen=now() where owner_id=$1", [
         owner,
       ]);
+    // The result is durable. Only the winning submit sends a separate envelope.
+    // Never wake Grok on stale/cancelled jobs or send the raw result as instructions.
+    if (role === "codex" && j.proposer === "grok" && rows[0].old_state === "running" &&
+        j.request_key.startsWith("review:")) {
+      const delivery = await returnReview(owner, j.request_key, {
+        note: rows[0].id, status: a.status as "completed" | "failed",
+      }).catch(()=>"uncertain");
+      return {state:a.status,delivery};
+    }
     return { state: a.status };
   }
   return view(await read(), role !== "owner" && name === "dispatch_task");
@@ -395,15 +439,19 @@ export async function handleDispatch(req: Request) {
         capabilities: { tools: {} },
       });
     if (m.method === "ping") return reply({});
+    const allowedTools = role === "grok" && boundedRoute()
+      ? ["create_task","finish_review"] : permissions[role];
     if (m.method === "tools/list")
       return reply({
-        tools: permissions[role].map((name) => {
+        tools: allowedTools.map((name) => {
           const required = tools[name as keyof typeof tools]
             .split(" ")
             .filter(Boolean);
           return {
             name,
             description:
+              name === "finish_review" ? "Close the current review using its review: key, status done or blocked, and a concise summary." :
+              role === "grok" && boundedRoute() ? "Use the assigned review: key once for nexus, codex and one read-only prompt. Stop on manual or blocked." :
               name === "create_task"
                 ? "Propose one review using stable key, project slug, agent claude or codex and prompt. Authorized routes can run immediately. Relay manual_prompt to user. No recursive handoffs."
                 : name.replaceAll("_", " "),
@@ -419,7 +467,7 @@ export async function handleDispatch(req: Request) {
         }),
       });
     const name = m.params?.name;
-    if (m.method !== "tools/call" || !permissions[role].includes(name))
+    if (m.method !== "tools/call" || !allowedTools.includes(name))
       reject("Forbidden");
     return reply({
       content: [

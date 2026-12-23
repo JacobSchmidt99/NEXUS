@@ -1,3 +1,4 @@
+import { reviewEnabled, sendStep } from "./review-loop";
 import {sql} from './db';
 import {completeHandoff, getMemory, saveMemory} from './memory';
 
@@ -42,7 +43,7 @@ export async function skyPage(user: string, cursor: Cursor | null = null, versio
       ) j),'[]') as jobs,
       coalesce(c.paused,false) as blocked,coalesce(c.seen>now()-interval '180 seconds',false) as online
     from (select 1) seed left join dispatch_control c on c.owner_id=$1`,[user]);
-  return {...page,...meta,live:process.env.DISPATCH_OWNER_ID===user && process.env.DISPATCH_LIVE==='yes' && !meta.blocked};
+  return {...page,...meta,reviewEnabled:reviewEnabled(user),live:process.env.DISPATCH_OWNER_ID===user && process.env.DISPATCH_LIVE==='yes' && !meta.blocked};
 }
 
 export async function skyAction(user:string,b:Record<string,unknown>){
@@ -53,6 +54,7 @@ export async function skyAction(user:string,b:Record<string,unknown>){
     return true;
   }
   if(!id) return false;
+  if(b.action==='review')return sendStep(user,{brief_id:id,step:0});
   if(b.action==='restore'){
     const rows=await sql(`with restored as (
       update memory_notes set trashed_at=null where user_id=$1 and id=$2
