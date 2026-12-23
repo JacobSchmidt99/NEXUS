@@ -36,7 +36,7 @@ function Chrome({ children }: { children: ReactNode }) {
   }
 
   if (!user) return <AuthGate />;
-  if (pathname === "/authorize") return <>{children}</>;
+  if (pathname === "/" || pathname === "/authorize") return <>{children}</>;
 
   return (
     <div className="ambient-shell">

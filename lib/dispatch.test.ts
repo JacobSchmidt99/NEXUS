@@ -66,6 +66,10 @@ test("hosted dispatch with synthetic accounts and mocked routines", async (t) =>
   const next = { ...args, key: "second" };
   const task = await call("grok", "create_task", next);
   assert.equal(task.state, "queued");
+  await sql("insert into sky_pauses values('test','codex')");
+  assert.equal(await call("codex","claim_task"), null);
+  assert.equal((await call("owner","get_agent_status")).codex_runner,"paused");
+  await sql("delete from sky_pauses where user_id='test' and agent='codex'");
   const job = await call("codex", "claim_task");
   assert.equal(task.id, job.id);
   assert.equal(await call("codex", "claim_task"), null);
@@ -107,6 +111,12 @@ test("hosted dispatch with synthetic accounts and mocked routines", async (t) =>
     });
   };
   const other = { ...args, key: "third", agent: "claude" };
+  await sql("insert into sky_pauses values('test','claude')");
+  const pausedClaude=await call('grok','create_task',{...other,key:'pausedClaude'});
+  assert.equal(pausedClaude.state,'draft');
+  await assert.rejects(call('owner','dispatch_task',{id:pausedClaude.id}),/Paused/);
+  assert.equal(count,0);
+  await sql("delete from sky_pauses where user_id='test' and agent='claude'");
   assert.equal((await call("grok", "create_task", other)).state, "manual");
   await assert.rejects(
     call("grok", "create_task", { ...other, key: "fourth" }),
@@ -168,4 +178,64 @@ test("hosted dispatch with synthetic accounts and mocked routines", async (t) =>
     ).status,
     401,
   );
+});
+
+test('sky isolation, paging, references, pause, restore and reset',async t=>{
+  const {skyPage,skyAction}=await import('./sky');
+  const {getMemory,deleteNote,saveMemory}=await import('./memory');
+  t.after(resetLocalDb);
+  assert.ok(!process.env.DATABASE_URL && !process.env.CURSOR_APP_ID);
+  await sql("insert into users(id,email,password_hash) values('a','a@example.test','x'),('b','b@example.test','x')");
+  const {GET, POST}=await import('../app/api/sky/route');
+  const {authCookie}=await import('./auth');
+  const url='http://localhost/api/sky';
+  const cookie=authCookie('a',new Request(url)).split(';')[0];
+  assert.equal((await GET(new Request(url,{headers:{authorization:'Bearer test'}}))).status,401);
+  assert.equal((await GET(new Request(url,{headers:{cookie}}))).status,200);
+  const mutation=(origin:string,owner:string)=>POST(new Request(url,{method:'POST',headers:{cookie,origin,'content-type':'application/json'},
+    body:JSON.stringify({owner,action:'pause',agent:'grok',paused:true})}));
+  assert.equal((await mutation('https://elsewhere.invalid','a')).status,403);
+  assert.equal((await mutation('http://localhost','b')).status,403);
+  assert.equal((await mutation('http://localhost','a')).status,200);
+  const first=await saveMemory('a',{content:'Z'.repeat(1700),source:'claude',project:'Nexus'});
+  assert.ok('id' in first);
+  const id=first.id;
+  const p=await skyPage('a');
+  assert.equal(String(p.notes![0].preview).length,1200);
+  assert.equal((await skyPage('a',0,p.version)).notes,null);
+  assert.equal(await skyAction('b',{id,action:'send',agent:'chatgpt'}),false);
+  assert.equal(await skyAction('a',{id,action:'send',agent:'claude'}),false);
+  assert.equal(await skyAction('a',{id,action:'send',agent:'codex'}),false);
+  assert.ok(await skyAction('a',{id,action:'send',agent:'chatgpt'}));
+  const ref=(await skyPage('a')).notes![0];
+  assert.deepEqual(ref.links,[id]);
+  assert.ok(await skyAction('a',{id:ref.id,action:'answered'}));
+  assert.equal(await deleteNote('b',id),false);
+  assert.ok(await deleteNote('a',id));
+  assert.equal(await getMemory('a',id),null);
+  assert.equal(await skyAction('b',{id,action:'restore'}),false);
+  assert.ok(await skyAction('a',{id,action:'restore'}));
+  assert.equal((await getMemory('a',id))?.body.length,1700);
+  assert.ok(await deleteNote('a',id));
+  await sql("update sky_trash set removed=now()-interval '31 days'");
+  assert.equal(await skyAction('a',{id,action:'restore'}),false);
+  await sql("update users set password_hash='changed' where id='a'");
+  assert.equal((await sql("select * from sky_pauses where user_id='a'")).length,4);
+  assert.equal((await sql("select * from sky_pauses where user_id='b'")).length,0);
+  assert.ok(await skyAction('a',{action:'pause',agent:'claude',paused:false}));
+  assert.equal((await sql("select * from sky_pauses where user_id='a'")).length,3);
+});
+
+test('stable cross-project constellations connect eight bright stars at most',async()=>{
+  const {layout,tags}=await import('../components/sky/model');
+  assert.deepEqual(tags('  Chat_GPT,chatgpt , hand-offs, handoff'),['chatgpt','handoffs']);
+  const notes=Array.from({length:1000},(_,i)=>({id:'mem_'+i,created:'',tags:i<999?'Review':'',
+    source:'claude',links:i===0?['mem_10']:[],project:'p'+i%2,preview:'Note '+i}));
+  const a=layout(notes),b=layout(notes);
+  assert.equal(a.points.length,1000);
+  assert.equal(a.figures.length,1);
+  assert.equal(a.figures[0].members.length,999);
+  assert.equal(a.figures[0].edges.length,7);
+  assert.deepEqual(a.links,[[0,10]]);
+  assert.deepEqual(a.points,b.points);
 });

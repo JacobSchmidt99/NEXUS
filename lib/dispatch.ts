@@ -176,8 +176,9 @@ async function execute(owner: string, role: string, name: string, a: Args) {
     paused: boolean;
     online: boolean;
     cooldown: boolean;
+    stopped: string[];
   }>(
-    `select paused,
+    `select paused, array(select agent from sky_pauses where user_id=$1) as stopped,
  coalesce(seen>now()-interval '180 seconds',false) as online, claude_after>now() as cooldown from dispatch_control where owner_id=$1`,
     [owner],
   );
@@ -205,7 +206,7 @@ async function execute(owner: string, role: string, name: string, a: Args) {
       codex_runner:
         !live || !process.env.DISPATCH_CODEX
           ? "disabled"
-          : control.paused
+          : control.paused || control.stopped.includes("codex")
             ? "paused"
             : blocked ? "blocked" : busy
               ? "busy"
@@ -230,11 +231,11 @@ async function execute(owner: string, role: string, name: string, a: Args) {
     await sql("update dispatch_control set seen=now() where owner_id=$1", [
       owner,
     ]);
-    if (!live || control.paused || blockers.some((b) => b.agent === "codex"))
+    if (!live || control.paused || control.stopped.includes("codex") || blockers.some((b) => b.agent === "codex"))
       return null;
     const [j] = await sql<Job>(
       `update dispatch_jobs set run=$2,state='running',deadline=now()+interval '30 minutes'
-   where id=(select id from dispatch_jobs where owner_id=$1 and agent='codex' and state='queued' order by created limit 1) and state='queued' returning *`,
+   where id=(select id from dispatch_jobs where owner_id=$1 and agent='codex' and state='queued' order by created limit 1) and state='queued' and not exists (select 1 from sky_pauses where user_id=$1 and agent='codex') returning *`,
       [owner, randomUUID()],
     );
     return j ?? null;
@@ -285,7 +286,7 @@ async function execute(owner: string, role: string, name: string, a: Args) {
     const allowed = (process.env.DISPATCH_ROUTES || "")
       .split(",")
       .includes(role + ">" + agent);
-    if (!allowed || role === agent || draft.state !== "draft" || control.paused)
+    if (control.stopped.includes(role.replace("_request","")) || control.stopped.includes(agent) || !allowed || role === agent || draft.state !== "draft" || control.paused)
       return view(draft, role !== "owner");
     id = draft.id;
     name = "dispatch_task";
@@ -302,7 +303,7 @@ async function execute(owner: string, role: string, name: string, a: Args) {
     reject("Unknown task");
   const pair = [owner, id];
   if (name === "dispatch_task" && j.state === "draft") {
-    if (control.paused) reject("Paused");
+    if (control.paused || control.stopped.includes(j.agent)) reject("Paused");
     if (j.agent==="codex" && blocked && available) {
       return {id:j.id,state:"draft",notice:"Codex blocked by "+blocked.id+". Resolve the prior run before dispatching this draft."};
     }
@@ -320,7 +321,7 @@ async function execute(owner: string, role: string, name: string, a: Args) {
       if (control.cooldown || blockers.some((b) => b.agent === "claude"))
         reject("Claude busy or rate limited. Draft retained.");
       const [started] = await sql<Job>(
-        "update dispatch_jobs set state='running',run=$3,deadline=now()+interval '30 minutes' where owner_id=$1 and id=$2 and state='draft' returning *",
+        "update dispatch_jobs set state='running',run=$3,deadline=now()+interval '30 minutes' where owner_id=$1 and id=$2 and state='draft' and not exists (select 1 from sky_pauses where user_id=$1 and agent='claude') returning *",
         [...pair, randomUUID()],
       );
       if (started && config) await fire(started, config);

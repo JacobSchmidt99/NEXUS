@@ -270,7 +270,9 @@ export async function decideProposal(
 }
 
 export async function deleteNote(userId: string, noteId: string): Promise<boolean> {
-  const rows = await sql<{ id: string }>("delete from memory_notes where id = $1 and user_id = $2 returning id", [noteId, userId]);
+  const rows = await sql<{ id: string }>(`with moved as (delete from memory_notes where id=$1 and user_id=$2 returning *),
+    saved as (insert into sky_trash(id,user_id,note) select id,user_id,to_jsonb(moved) from moved returning id)
+    insert into sky_audit(actor,memory_id,action) select $2,id,'trash' from saved returning memory_id as id`, [noteId, userId]);
   return rows.length > 0;
 }
 
