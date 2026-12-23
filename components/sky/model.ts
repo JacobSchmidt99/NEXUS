@@ -29,6 +29,48 @@ export type Coordinates = Map<string,{x:number;y:number}>;
 export function topics(raw:string){
   return tags(raw).filter(t=>!(/^(?:for-|handoff|pr-\d+$|review-requested$)|-result$/.test(t)));
 }
+// Mix the final bits too: sequential IDs and numbered tags otherwise land side by side.
+function sample(seed:string){
+  let n=hash(seed)*4294967296;
+  n=Math.imul(n^(n>>>16),0x7feb352d);
+  n=Math.imul(n^(n>>>15),0x846ca68b);
+  return ((n^(n>>>16))>>>0)/4294967296;
+}
+
+type Position={x:number;y:number};
+function reserveSpace(points:Position[],fixed:boolean[]){
+  // Coordinates are fractions of the sky radius. Reserve cached positions first.
+  const gap=Math.min(.24,1.08/Math.sqrt(points.length||1));
+  const grid=new Map<number,Position[]>();
+  const cell=(x:number,y:number)=>Math.floor(x/gap)+Math.floor(y/gap)*100000;
+  function add(p:Position){
+    const key=cell(p.x,p.y);
+    if(!grid.has(key))grid.set(key,[]);
+    grid.get(key)!.push(p);
+  }
+  function free(x:number,y:number){
+    if(x*x+y*y>1)return false;
+    const key=cell(x,y);
+    for(let a=-1;a<=1;a++)for(let b=-1;b<=1;b++){
+      const near=grid.get(key+a+b*100000);
+      if(near?.some(q=>(x-q.x)**2+(y-q.y)**2<gap*gap))return false;
+    }
+    return true;
+  }
+  points.forEach((p,i)=>{if(fixed[i])add(p)});
+  points.forEach((p,i)=>{
+    if(fixed[i])return;
+    // Search outwards from the preferred topic position on a golden-angle spiral.
+    const angle=Math.atan2(p.y,p.x);
+    for(let step=0;step<=points.length*5;step++){
+      const r=gap*Math.sqrt(step),t=angle+step*2.39996323;
+      const x=p.x+r*Math.cos(t),y=p.y+r*Math.sin(t);
+      if(free(x,y)){p.x=x;p.y=y;break}
+    }
+    add(p);
+  });
+}
+
 export function layout(notes:Note[], prior:Coordinates=new Map(), now=Date.now()){
   const groups=new Map<string,number[]>(),index=new Map(notes.map((n,i)=>[n.id,i]));
   const points=notes.map((n,i)=>{
@@ -37,63 +79,49 @@ export function layout(notes:Note[], prior:Coordinates=new Map(), now=Date.now()
       if(!groups.has(key)) groups.set(key,[]);
       groups.get(key)!.push(i);
     }
-    return {n,keys,phase,x:Math.cos(phase)*hash('x'+n.id),y:Math.sin(phase)*hash('y'+n.id),
+    return {n,keys,phase,x:0,y:0,
       ax:0,ay:0,degree:0,mag:0,caption:title(n),search:(n.preview+' '+keys.join(' ')).toLowerCase()};
   });
   const keys=[...groups.keys()].sort(), links:Pair[]=[];
-  const occupied=new Set<number>(), slots=Math.max(64,keys.length*2);
-  keys.forEach(k=>{
-    let slot=Math.floor(hash(k)*slots);
-    while(occupied.has(slot))slot=(slot+1)%slots;
-    occupied.add(slot);
-    const angle=slot*2*Math.PI/slots-1.57;
-    for(const i of groups.get(k)!){
-      const p=points[i];
-      p.ax+=Math.cos(angle)*.69/p.keys.length;
-      p.ay+=Math.sin(angle)*.69/p.keys.length;
-    }
-  });
+  const fixed=points.map(p=>prior.has(p.n.id));
+  const anchors=new Map(keys.map(key=>{
+    const size=groups.get(key)!.length;
+    const share=(size-1)/Math.max(1,points.length-1);
+    const angle=sample('topic:'+key)*Math.PI*2;
+    const radius=(.35+.4*sample('radius:'+key))*(1-share);
+    return [key,{x:radius*Math.cos(angle),y:radius*Math.sin(angle),share,
+      weight:(1-share)/Math.sqrt(size)}];
+  }));
   for(const [i,p] of points.entries()){
     for(const id of p.n.links){
       const j=index.get(id);
       if(j!==undefined && j!==i){links.push([i,j]);p.degree++;points[j].degree++}
     }
     const old=prior.get(p.n.id);
-    p.x=old?.x??p.ax+.44*p.x;p.y=old?.y??p.ay+.44*p.y;
-  }
-  const gap=Math.min(.29,1.85/Math.sqrt(Math.max(points.length,1)));
-  // Nearby repulsion only. Stable initial offsets avoid jitter on reload.
-  const complete=points.every(p=>prior.has(p.n.id));
-  for(let pass=0;!complete && pass<38;pass++){
-    const grid=new Map<number,typeof points>();
-    for(const p of points){
-      const fixed=prior.has(p.n.id);
-      if(!fixed){p.x+=(p.ax-p.x)*.022;p.y+=(p.ay-p.y)*.022}
-      const cell=Math.floor(p.x/gap)+Math.floor(p.y/gap)*100000;
-      for(let a=-1;a<=1;a++)for(let b=-1;b<=1;b++){
-        const others=grid.get(cell+a+b*100000);
-        if(!others) continue;
-        for(const q of others){
-          const dx=p.x-q.x,dy=p.y-q.y,d=Math.sqrt(dx*dx+dy*dy)||.0001;
-          if(d>=gap)continue;
-          const f=(gap-d)*.37/d;
-          if(!fixed){p.x+=dx*f;p.y+=dy*f}
-          if(!prior.has(q.n.id)){q.x-=dx*f;q.y-=dy*f}
-        }
-      }
-      if(!grid.has(cell))grid.set(cell,[]);
-      grid.get(cell)!.push(p);
+    if(old){p.x=old.x;p.y=old.y;continue}
+    // Secondary topics split broad groups. A universal tag remains searchable
+    // but has no pull, so notes without a narrower topic can fill the disk.
+    let weight=0,share=0;
+    for(const key of p.keys){
+      const a=anchors.get(key)!;
+      p.ax+=a.x*a.weight;p.ay+=a.y*a.weight;
+      share+=a.share*a.weight;weight+=a.weight;
     }
-    for(const [i,j] of links){
-      const p=points[i],q=points[j],f=.018/Math.max(1,p.degree,q.degree);
-      const dx=(q.x-p.x)*f,dy=(q.y-p.y)*f;
-      if(!prior.has(p.n.id)){p.x+=dx;p.y+=dy}
-      if(!prior.has(q.n.id)){q.x-=dx;q.y-=dy}
-    }
+    if(weight){p.ax/=weight;p.ay/=weight;share/=weight}
+    else share=1;
+    const spread=Math.min(1-Math.hypot(p.ax,p.ay),.14+.84*Math.sqrt(share));
+    const angle=sample('angle:'+p.n.id)*Math.PI*2;
+    const r=spread*Math.sqrt(sample('distance:'+p.n.id));
+    p.x=p.ax+r*Math.cos(angle);p.y=p.ay+r*Math.sin(angle);
   }
+  for(const [i,j] of links){
+    const p=points[i],q=points[j],f=.18/Math.max(1,p.degree,q.degree);
+    const dx=(q.x-p.x)*f,dy=(q.y-p.y)*f;
+    if(!fixed[i]){p.x+=dx;p.y+=dy}
+    if(!fixed[j]){q.x-=dx;q.y-=dy}
+  }
+  if(!fixed.every(Boolean))reserveSpace(points,fixed);
   points.forEach(p=>{
-    const r=Math.max(1,Math.hypot(p.x,p.y));
-    if(!prior.has(p.n.id)){p.x/=r;p.y/=r}
     const ageDays=Math.max(0,(now-Date.parse(p.n.created))/86400000)||0;
     p.mag=Math.min(1,.13+.37*hash('m'+p.n.id)+.32/(1+ageDays/14)+.17*Math.log2(1+p.degree));
   });

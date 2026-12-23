@@ -271,3 +271,40 @@ test('workflow tags stay out of topic groups and cached stars survive new topics
   const next=layout([{...example,id:'new',tags:'another'},example],new Map([['first',{x,y}]]),Date.UTC(2026,1,1));
   assert.deepEqual([next.points[1].x,next.points[1].y,next.points[1].mag],[x,y,mag]);
 });
+
+test('a universal tag and untagged notes fill the sky without stacking',async()=>{
+  const {layout}=await import('../components/sky/model');
+  const notes=Array.from({length:2000},(_,i)=>({id:'mem_'+i,created:'',tags:'bulk',
+    source:'claude',links:[],project:'test',preview:'Note '+i}));
+  const sky=layout(notes);
+  assert.equal(sky.groups.get('bulk')?.length,2000);
+  const blank=layout(notes.map(n=>({...n,tags:''})));
+  const cells=new Set<string>();
+  for(const [i,p] of sky.points.entries()){
+    assert.equal(p.x,blank.points[i].x);
+    assert.equal(p.y,blank.points[i].y);
+    assert.ok(Math.hypot(p.x,p.y)<=1);
+    cells.add(Math.floor(p.x*10)+','+Math.floor(p.y*10));
+    for(let j=0;j<i;j++){
+      const q=sky.points[j];
+      assert.ok((p.x-q.x)**2+(p.y-q.y)**2>=.024**2);
+    }
+  }
+  assert.ok(cells.size>250);
+});
+
+test('specific topics divide a broad group without changing memberships',async()=>{
+  const {layout}=await import('../components/sky/model');
+  const notes=Array.from({length:300},(_,i)=>({id:'star-'+i,created:'',tags:'topic-'+i%10,
+    source:'claude',links:[],project:'test',preview:'Note '+i}));
+  const plain=layout(notes);
+  const mixed=layout(notes.map(n=>({...n,tags:'brain,'+n.tags})));
+  assert.equal(mixed.groups.get('brain')?.length,300);
+  assert.equal(mixed.groups.get('topic-1')?.length,30);
+  const anchors=new Set<number>();
+  for(const [i,p] of mixed.points.entries()){
+    assert.deepEqual([p.x,p.y],[plain.points[i].x,plain.points[i].y]);
+    anchors.add(p.ax);
+  }
+  assert.equal(anchors.size,10);
+});
