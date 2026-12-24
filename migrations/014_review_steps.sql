@@ -1,10 +1,19 @@
+-- Preserve the original authorization across refreshes. Separate logins stay separate.
+alter table oauth_tokens add column if not exists connection_id text;
+
+create or replace view active_review_connections as
+  select user_id, 'mcp:'||id as connection_id from mcp_tokens where revoked_at is null
+  union all
+  select user_id, 'oauth:'||coalesce(connection_id,id) from oauth_tokens
+    where revoked_at is null and (expires_at>now() or refresh_hash is not null);
+
 -- One explicitly opened review per brief. Only the server issues step IDs.
 create table if not exists review_steps (
   owner_id text not null references users(id) on delete cascade,
   brief_id text not null,
   step integer not null check (step between 0 and 3),
   ticket text primary key,
-  grant_hash text not null unique,
+  connection_id text not null,
   state text not null check (state in ('open','used','final','blocked','closed','revoked')),
   created timestamptz not null default now(),
   unique(owner_id,brief_id,step)

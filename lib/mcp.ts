@@ -1,9 +1,20 @@
-import { accountForMcpToken } from "./brain";
+import { identityForMcpToken } from "./brain";
 import { MAX_NOTE, previewMemory, compactMemory, completeHandoff, getMemory, projectContext, promotePending, recentDecisions, saveMemory, searchMemory } from "./memory";
-import { accountForAccessToken } from "./oauth";
+import { identityForAccessToken } from "./oauth";
+import { reviewClient } from "./review-loop";
+import { mcpReview } from "./dispatch";
 import { publicOrigin } from "./origin";
 
 type Rpc = { jsonrpc?: unknown; id?: unknown; method?: unknown; params?: unknown };
+
+const REVIEW_TOOLS = [
+  {name:"create_task", description:"Request one read-only Codex review for the incoming NEXUS step.",
+    inputSchema:{type:"object",additionalProperties:false,required:["key","project","agent","prompt"],
+      properties:{key:{type:"string"},project:{type:"string",enum:["nexus"]},agent:{type:"string",enum:["codex"]},prompt:{type:"string",maxLength:4000}}}},
+  {name:"finish_review",description:"Close the incoming NEXUS review with a summary.",
+    inputSchema:{type:"object",additionalProperties:false,required:["key","status","summary"],
+      properties:{key:{type:"string"},status:{type:"string",enum:["done","blocked"]},summary:{type:"string",maxLength:1200}}}},
+];
 
 const TOOLS = [
   {
@@ -70,6 +81,8 @@ const TOOLS = [
       required: ["id"],
     },
   },
+  {name:"get_connection_id",description:"Return only this authenticated connection's non-secret ID for owner setup.",
+    inputSchema:{type:"object",properties:{},additionalProperties:false}},
 ];
 
 function rpcResult(id: unknown, result: unknown): Response {
@@ -106,8 +119,8 @@ function unauthorized(req: Request): Response {
   );
 }
 
-async function accountForBearer(token: string): Promise<string | null> {
-  return (await accountForMcpToken(token)) ?? (await accountForAccessToken(token));
+async function accountForBearer(token: string) {
+  return (await identityForMcpToken(token)) ?? (await identityForAccessToken(token));
 }
 
 function textResult(id: unknown, value: unknown): Response {
@@ -138,8 +151,10 @@ export async function handleMcp(req: Request): Promise<Response> {
     return new Response(null, { status: 405, headers: { Allow: "POST, OPTIONS" } });
   }
   if (req.method !== "POST") return rpcError(null, -32600, "POST required", 405);
-  const userId = await accountForBearer(bearer(req));
-  if (!userId) return unauthorized(req);
+  const identity = await accountForBearer(bearer(req));
+  if (!identity) return unauthorized(req);
+  const {userId, connectionId} = identity;
+  const reviews = reviewClient(userId,connectionId);
   await promotePending(userId);
 
   let payload: Rpc;
@@ -165,11 +180,22 @@ export async function handleMcp(req: Request): Promise<Response> {
     });
   }
   if (method === "ping") return rpcResult(payload.id, {});
-  if (method === "tools/list") return rpcResult(payload.id, { tools: TOOLS });
+  if (method === "tools/list") return rpcResult(payload.id, { tools: reviews ? [...TOOLS,...REVIEW_TOOLS] : TOOLS });
   if (method === "tools/call") {
     const params = payload.params && typeof payload.params === "object" ? (payload.params as { name?: unknown; arguments?: unknown }) : {};
     const name = typeof params.name === "string" ? params.name : "";
     const args = params.arguments && typeof params.arguments === "object" ? (params.arguments as Record<string, unknown>) : {};
+    if (name === "get_connection_id") return textResult(payload.id,{connection_id:connectionId});
+    if (reviews && REVIEW_TOOLS.some(tool=>tool.name===name)) {
+      const fields = name==="create_task" ? ["key","agent","project","prompt"] : ["key","status","summary"];
+      if (Object.keys(args).length!==fields.length || fields.some(k=>typeof args[k]!=="string"))
+        return rpcError(payload.id,-32602,"Invalid review arguments");
+      try {
+        return textResult(payload.id,await mcpReview(userId,connectionId,name,args as Record<string,string>));
+      } catch (error) {
+        return rpcError(payload.id,-32602,error instanceof RangeError ? error.message : "Review unavailable");
+      }
+    }
     if (name === "search_memory") {
       const exact = /^id:([A-Za-z0-9_-]{1,80})$/.exec(argString(args, "query").trim());
       if (exact) {

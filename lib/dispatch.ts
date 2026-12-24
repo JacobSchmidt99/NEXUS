@@ -1,4 +1,4 @@
-import { boundedRoute, reviewEnabled, reviewKey, takeStep, finishStep, returnReview } from "./review-loop";
+import { boundedRoute, reviewEnabled, validStep, takeStep, finishStep, returnReview } from "./review-loop";
 import { randomUUID } from "node:crypto";
 import { sql } from "./db";
 import { readLimitedText } from "./limit";
@@ -242,11 +242,12 @@ async function execute(owner: string, role: string, name: string, a: Args) {
      where owner_id=$1 and agent='codex' and state='queued'
        and (proposer<>'grok' or request_key not like 'review:%' or
          ($3::boolean and exists(select 1 from review_steps s
+           join active_review_connections c on c.user_id=s.owner_id and c.connection_id=s.connection_id
            join active_memories m on m.id=s.brief_id and m.user_id=s.owner_id
            where s.owner_id=j.owner_id and s.ticket=substring(j.request_key from 8)
-             and s.state='used' and s.created>now()-interval '24 hours')))
+             and s.connection_id=$4 and s.state='used' and s.created>now()-interval '24 hours')))
      order by created limit 1) and state='queued' and not exists (select 1 from sky_pauses where user_id=$1 and agent='codex') returning *`,
-      [owner, randomUUID(), reviewEnabled(owner) && !control.stopped.includes("grok")],
+      [owner, randomUUID(), reviewEnabled(owner) && !control.stopped.includes("grok"),process.env.GROK_REVIEW_CONNECTION_ID ?? null],
     );
     return j ?? null;
   }
@@ -407,6 +408,13 @@ async function execute(owner: string, role: string, name: string, a: Args) {
   return view(await read(), role !== "owner" && name === "dispatch_task");
 }
 
+export async function mcpReview(owner:string, connection:string, name:string, args:Args) {
+  if (!["create_task","finish_review"].includes(name) || !await validStep(owner,args.key,connection))
+    reject("Review unavailable");
+  if (!await limit(owner,"grok",60)) reject("Review rate limit");
+  return execute(owner,"grok",name,args);
+}
+
 export async function handleDispatch(req: Request) {
   const owner = process.env.DISPATCH_OWNER_ID?.trim();
   const auth = req.headers.get("authorization");
@@ -416,16 +424,8 @@ export async function handleDispatch(req: Request) {
   });
   const unauthorized = () => new Response(null, { status: 401 });
   if (!owner || req.headers.has("origin")) return unauthorized();
-  let boundKey: string | undefined;
-  if (auth?.startsWith("Bearer nxr_")) {
-    if (matches.length) return unauthorized();
-    try { boundKey = await reviewKey(owner, auth.slice(7)); }
-    catch { return new Response(null, {status:503}); }
-    if (!boundKey) return unauthorized();
-  } else if (matches.length !== 1 || (matches[0] === "grok" && boundedRoute())) {
-    return unauthorized();
-  }
-  const role = boundKey ? "grok" : matches[0];
+  if (matches.length !== 1 || (matches[0] === "grok" && boundedRoute())) return unauthorized();
+  const role = matches[0];
   let id: unknown = null;
   const reply = (result: unknown) =>
     Response.json(
@@ -448,8 +448,7 @@ export async function handleDispatch(req: Request) {
         capabilities: { tools: {} },
       });
     if (m.method === "ping") return reply({});
-    const allowedTools = boundKey
-      ? ["create_task","finish_review"] : permissions[role];
+    const allowedTools = permissions[role];
     if (m.method === "tools/list")
       return reply({
         tools: allowedTools.map((name) => {
@@ -459,8 +458,6 @@ export async function handleDispatch(req: Request) {
           return {
             name,
             description:
-              name === "finish_review" ? "Close the current review using its review: key, status done or blocked, and a concise summary." :
-              role === "grok" && boundedRoute() ? "Use the assigned review: key once for nexus, codex and one read-only prompt. Stop on manual or blocked." :
               name === "create_task"
                 ? "Propose one review using stable key, project slug, agent claude or codex and prompt. Authorized routes can run immediately. Relay manual_prompt to user. No recursive handoffs."
                 : name.replaceAll("_", " "),
@@ -478,9 +475,6 @@ export async function handleDispatch(req: Request) {
     const name = m.params?.name;
     if (m.method !== "tools/call" || !allowedTools.includes(name))
       reject("Forbidden");
-    if (boundKey && (m.params.arguments?.key !== boundKey ||
-        JSON.stringify(m.params.arguments).includes(auth!.slice(7))))
-      reject("Invalid review arguments");
     return reply({
       content: [
         {

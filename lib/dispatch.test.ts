@@ -315,7 +315,7 @@ test("bounded Grok reviews use one owner brief and a fresh key per round",async 
   const {skyAction}=await import("./sky");
   const oldFetch=global.fetch;
   const settings:Record<string,string>={
-    DISPATCH_OWNER_ID:"loop", DISPATCH_LIVE:"yes", DISPATCH_ROUTES:"grok>codex-review",
+    GROK_REVIEW_CONNECTION_ID:"",DISPATCH_OWNER_ID:"loop", DISPATCH_LIVE:"yes", DISPATCH_ROUTES:"grok>codex-review",
     GROK_HANDOFF_OWNER_ID:"loop", GROK_HANDOFF_WEBHOOK_SECRET:"mock-only",
     GROK_HANDOFF_WEBHOOK_URL:"https://example.invalid/hook",GROK_HANDOFF_PAUSED:"no",
     ...Object.fromEntries(Object.entries(keys).map(([k,v])=>["DISPATCH_"+k.toUpperCase(),v]))
@@ -331,16 +331,13 @@ test("bounded Grok reviews use one owner brief and a fresh key per round",async 
   });
   delete process.env.DISPATCH_GROK;
   const sent:string[]=[];
-  const grants:string[]=[];
+
   let response=200;
   global.fetch=async(url,init)=>{
     assert.equal(url,settings.GROK_HANDOFF_WEBHOOK_URL);
     const data=JSON.parse(String(init?.body));
-    assert.deepEqual(Object.keys(data).sort(),["memory_id","project_id","review_token"]);
+    assert.deepEqual(Object.keys(data).sort(),["memory_id","project_id"]);
     assert.equal(data.project_id,"nexus");
-    assert.match(data.review_token,/^nxr_[a-f0-9]{64}$/);
-    assert.ok(!grants.includes(data.review_token));
-    grants.push(data.review_token);
     sent.push(data.memory_id);
     return new Response("",{status:response});
   };
@@ -351,13 +348,32 @@ test("bounded Grok reviews use one owner brief and a fresh key per round",async 
     ('brief0005','loop','Fifth','nexus'),('another01','other','Other','nexus')`);
   const start=(id:string)=>skyAction('loop',{action:'review',id});
   const current=()=> 'review:'+sent.at(-1);
-  const relay=(name:string,args:object)=>call('grok',name,args,grants.at(-1));
+  const {handleMcp}=await import('./mcp');
+  const {createMcpToken,revokeMcpToken}=await import('./brain');
+  const grok=await createMcpToken('loop','Grok');
+  const twin=await createMcpToken('loop','Grok');
+  const other=await createMcpToken('other','Grok');
+  async function relay(name:string,args:object={},token=grok.token) {
+    const res=await handleMcp(new Request('https://example.invalid/mcp',{
+      method:'POST',headers:{authorization:'Bearer '+token},
+      body:JSON.stringify({jsonrpc:'2.0',id:1,method:name==='list'?'tools/list':'tools/call',params:{name,arguments:args}})
+    }));
+    if(res.status===401)throw Error('Unauthorized');
+    const data=await res.json();
+    if(data.error)throw Error(data.error.message);
+    return name==='list'?data.result.tools.map((t:{name:string})=>t.name):JSON.parse(data.result.content[0].text);
+  }
+  assert.equal(await start('brief0001'),false);
+  assert.deepEqual(await relay('get_connection_id'),{connection_id:'mcp:'+grok.id});
+  process.env.GROK_REVIEW_CONNECTION_ID='mcp:'+grok.id;
+  assert.ok((await relay('list')).includes('create_task'));
+  assert.ok(!(await relay('list',{},twin.token)).includes('finish_review'));
   const ask=(key=current(),prompt='Check the project')=>relay('create_task',{key,project:'nexus',agent:'codex',prompt});
   const finish=(key=current())=>relay('finish_review',{key,status:'done',summary:'Reviewed, no changes needed.'});
   await call('codex','claim_task');
   assert.equal(await start('another01'),false);
   assert.equal(await skyAction('other',{action:'review',id:'brief0001'}),false);
-  await assert.rejects(ask('made-up'),/Unauthorized/);
+  await assert.rejects(ask('made-up'),/unavailable/);
   await assert.rejects(call('codex','finish_review',{}),/Forbidden/);
   await Promise.all([start('brief0001'),start('brief0001')]);
   assert.equal(sent.length,1);
@@ -365,13 +381,19 @@ test("bounded Grok reviews use one owner brief and a fresh key per round",async 
   const request={key:first,agent:'codex',project:'nexus',prompt:'Check the project'};
   await assert.rejects(call('grok','create_task',request),/Unauthorized/);
   await assert.rejects(call('grok','create_task',request,'nxr_'+'0'.repeat(64)),/Unauthorized/);
-  await assert.rejects(relay('claim_task',{}),/Forbidden/);
-  await assert.rejects(ask('review:'+'a'.repeat(36)),/Invalid/);
-  await assert.rejects(ask(first,'leak '+grants[0]),/Invalid/);
-  assert.deepEqual(await sql('select id from memory_notes where position($1 in body)>0',[grants[0]]),[]);
+  await assert.rejects(relay('claim_task',{}),/Unknown tool/);
+  await assert.rejects(ask('review:'+'a'.repeat(36)),/unavailable/);
+  for(const token of [twin.token,other.token]){
+    await assert.rejects(relay('create_task',request,token),/Unknown tool/);
+    await assert.rejects(relay('finish_review',{key:first,status:'done',summary:'fake'},token),/Unknown tool/);
+  }
+  await assert.rejects(relay('create_task',{...request,connection_id:'mcp:'+grok.id}),/Invalid/);
+  process.env.GROK_REVIEW_CONNECTION_ID='mcp:'+twin.id;
+  await assert.rejects(relay('create_task',request,twin.token),/unavailable/);
+  process.env.GROK_REVIEW_CONNECTION_ID='mcp:'+grok.id;
   process.env.DISPATCH_GROK=keys.grok;
   await assert.rejects(call('grok','create_task',request),/Unauthorized/);
-  await assert.rejects(ask(),/Unauthorized/);
+  await assert.rejects(ask(),/Unknown tool/);
   delete process.env.DISPATCH_GROK;
   for(let round=1;round<=3;round++){
     const [a,b]=await Promise.all([ask(),ask()]);
@@ -390,13 +412,13 @@ test("bounded Grok reviews use one owner brief and a fresh key per round",async 
   await assert.rejects(ask(),/Invalid/);
   await assert.rejects(ask(first,'change'),/Invalid/);
   assert.equal((await finish()).state,'done');
-  await assert.rejects(finish(),/Unauthorized/);
+  await assert.rejects(finish(),/unavailable/);
   assert.equal(sent.length,4);
   assert.equal((await sql("select id from dispatch_jobs")).length,3);
   await sql("delete from dispatch_limits where bucket='grok-draft'");
   await start('brief0002');
   assert.equal((await finish()).state,'done');
-  await assert.rejects(ask(),/Unauthorized/);
+  await assert.rejects(ask(),/unavailable/);
   await start('brief0003');
   await ask();
   const job=await call('codex','claim_task');
@@ -416,7 +438,7 @@ test("bounded Grok reviews use one owner brief and a fresh key per round",async 
   response=503;
   const failed=await start('brief0005');
   assert.ok(typeof failed==='object' && 'handoff' in failed && failed.handoff?.status==='uncertain');
-  await assert.rejects(ask(),/Unauthorized/);
+  await assert.rejects(ask(),/unavailable/);
 
   response=200;
   await sql("delete from dispatch_limits where bucket='grok-draft'");
@@ -449,15 +471,15 @@ test("bounded Grok reviews use one owner brief and a fresh key per round",async 
     ('brief0010','loop','Ten','nexus'),('brief0011','loop','Eleven','nexus')`);
   assert.ok(await start('brief0008'));
   await sql("update memory_notes set body='Changed' where id='brief0008'");
-  await assert.rejects(finish(),/Unauthorized/);
-  await assert.rejects(ask(),/Unauthorized/);
+  await assert.rejects(finish(),/unavailable/);
+  await assert.rejects(ask(),/unavailable/);
 
   assert.ok(await start('brief0009'));
   const pending=await ask();
   await sql("update memory_notes set trashed_at=now() where id='brief0009'");
   await sql("update memory_notes set trashed_at=null where id='brief0009'");
   assert.equal(await call('codex','claim_task'),null);
-  await assert.rejects(ask(),/Unauthorized/);
+  await assert.rejects(ask(),/unavailable/);
   assert.equal((await sql("select id from dispatch_jobs where id=$1 and state='cancelled'",[pending.id])).length,1);
 
   assert.ok(await start('brief0010'));
@@ -486,10 +508,10 @@ test("bounded Grok reviews use one owner brief and a fresh key per round",async 
   assert.equal(sent.length,count+1);
   await sql("insert into memory_notes(id,user_id,body,project) values ('brief0013','loop','Thirteen','nexus')");
   assert.ok(await start('brief0013'));
-  await assert.rejects(call('grok','create_task',{...request,key:current()},grants[0]),/Invalid/);
+  await assert.rejects(relay('create_task',{...request,key:current()},twin.token),/Unknown tool/);
   await sql("update review_steps set created=now()-interval '16 minutes' where brief_id='brief0013'");
-  await assert.rejects(ask(),/Unauthorized/);
-  await assert.rejects(finish(),/Unauthorized/);
+  await assert.rejects(ask(),/unavailable/);
+  await assert.rejects(finish(),/unavailable/);
 
   await sql("delete from dispatch_limits where bucket='grok-draft'");
   await sql("insert into memory_notes(id,user_id,body,project) values ('brief0014','loop','Fourteen','nexus')");
@@ -498,4 +520,12 @@ test("bounded Grok reviews use one owner brief and a fresh key per round",async 
   assert.equal(race.filter(r=>r.status==='fulfilled').length,1);
   assert.equal((await sql("select id from dispatch_jobs where request_key=$1",[current()])).length+
     (await sql("select id from memory_notes where body like 'Review done | Brief id:brief0014%'")).length,1);
+  await sql("delete from grok_handoff_budget where user_id='loop'");
+  await sql("insert into memory_notes(id,user_id,body,project) values ('brief0015','loop','Fifteen','nexus'),('brief0016','loop','Sixteen','nexus')");
+  assert.ok(await start('brief0015'));
+  assert.equal((await ask()).state,'queued');
+  await revokeMcpToken('loop',grok.id);
+  assert.equal(await call('codex','claim_task'),null);
+  await assert.rejects(relay('list'),/Unauthorized/);
+  assert.equal(await start('brief0016'),false);
 });

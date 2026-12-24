@@ -229,13 +229,14 @@ export async function revokeMcpToken(userId: string, tokenId: string): Promise<b
   return rows.length > 0;
 }
 
-export async function accountForMcpToken(token: string): Promise<string | null> {
+export async function identityForMcpToken(token: string) {
   if (!token.startsWith("nxm_") || token.length < 20) return null;
-  const rows = await sql<{ user_id: string }>(
-    "update mcp_tokens set last_used_at = now() where token_hash = $1 and revoked_at is null returning user_id",
+  const rows = await sql<{ user_id: string; connection_id: string }>(
+    "update mcp_tokens set last_used_at = now() where token_hash = $1 and revoked_at is null returning user_id, id as connection_id",
     [hashToken(token)],
   );
-  return rows[0]?.user_id ?? null;
+  const row = rows[0];
+  return row ? {userId: row.user_id, connectionId: "mcp:" + row.connection_id} : null;
 }
 
 export type ConnectedClient = { name: string; lastUsedAt: string | null };
