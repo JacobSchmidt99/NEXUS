@@ -35,7 +35,7 @@ export async function dispatchGrokHandoff(input: {
   tags: string;
   source: string;
   body: string;
-}) {
+}, reviewToken?: string) {
   const owner = process.env.GROK_HANDOFF_OWNER_ID?.trim();
   if (!owner || input.userId !== owner || !shouldDispatchHandoff(input.tags, input.source)) return;
   const project = input.project.toLowerCase();
@@ -91,7 +91,7 @@ export async function dispatchGrokHandoff(input: {
     const response = await fetch(config.url, {
       method:"POST",redirect:"error",signal:AbortSignal.timeout(TIMEOUT_MS),
       headers:{Authorization: `Bearer ${config.secret}`, "Content-Type":"application/json"},
-      body:JSON.stringify({ memory_id:input.memoryId, project_id:project }),
+      body:JSON.stringify({ memory_id:input.memoryId, project_id:project, review_token:reviewToken }),
     });
     return await finish(response.ok ? "sent" : response.status >= 500 || response.status===408 ? "uncertain" : "failed");
   } catch {

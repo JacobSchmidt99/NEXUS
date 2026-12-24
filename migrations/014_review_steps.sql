@@ -4,6 +4,7 @@ create table if not exists review_steps (
   brief_id text not null,
   step integer not null check (step between 0 and 3),
   ticket text primary key,
+  grant_hash text not null unique,
   state text not null check (state in ('open','used','final','blocked','closed','revoked')),
   created timestamptz not null default now(),
   unique(owner_id,brief_id,step)

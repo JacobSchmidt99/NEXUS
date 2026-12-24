@@ -1,4 +1,4 @@
-import { boundedRoute, reviewEnabled, takeStep, finishStep, returnReview } from "./review-loop";
+import { boundedRoute, reviewEnabled, reviewKey, takeStep, finishStep, returnReview } from "./review-loop";
 import { randomUUID } from "node:crypto";
 import { sql } from "./db";
 import { readLimitedText } from "./limit";
@@ -414,9 +414,18 @@ export async function handleDispatch(req: Request) {
     const key = process.env["DISPATCH_" + k.toUpperCase()];
     return key && key.length >= 32 && auth === "Bearer " + key;
   });
-  if (!owner || matches.length !== 1 || req.headers.has("origin"))
-    return new Response(null, { status: 401 });
-  const role = matches[0];
+  const unauthorized = () => new Response(null, { status: 401 });
+  if (!owner || req.headers.has("origin")) return unauthorized();
+  let boundKey: string | undefined;
+  if (auth?.startsWith("Bearer nxr_")) {
+    if (matches.length) return unauthorized();
+    try { boundKey = await reviewKey(owner, auth.slice(7)); }
+    catch { return new Response(null, {status:503}); }
+    if (!boundKey) return unauthorized();
+  } else if (matches.length !== 1 || (matches[0] === "grok" && boundedRoute())) {
+    return unauthorized();
+  }
+  const role = boundKey ? "grok" : matches[0];
   let id: unknown = null;
   const reply = (result: unknown) =>
     Response.json(
@@ -439,7 +448,7 @@ export async function handleDispatch(req: Request) {
         capabilities: { tools: {} },
       });
     if (m.method === "ping") return reply({});
-    const allowedTools = role === "grok" && boundedRoute()
+    const allowedTools = boundKey
       ? ["create_task","finish_review"] : permissions[role];
     if (m.method === "tools/list")
       return reply({
@@ -469,6 +478,9 @@ export async function handleDispatch(req: Request) {
     const name = m.params?.name;
     if (m.method !== "tools/call" || !allowedTools.includes(name))
       reject("Forbidden");
+    if (boundKey && (m.params.arguments?.key !== boundKey ||
+        JSON.stringify(m.params.arguments).includes(auth!.slice(7))))
+      reject("Invalid review arguments");
     return reply({
       content: [
         {

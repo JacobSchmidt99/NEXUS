@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { sql } from "./db";
 import { dispatchGrokHandoff } from "./grok-handoff";
 
@@ -12,8 +12,22 @@ export function reviewEnabled(owner: string) {
   return e.DISPATCH_ROUTES === "grok>codex-review" && e.DISPATCH_LIVE === "yes" &&
     e.DISPATCH_OWNER_ID?.trim() === owner && e.GROK_HANDOFF_OWNER_ID?.trim() === owner &&
     e.GROK_HANDOFF_PAUSED !== "yes" && !!e.GROK_HANDOFF_WEBHOOK_URL?.trim() &&
-    !!e.GROK_HANDOFF_WEBHOOK_SECRET?.trim() && (e.DISPATCH_GROK?.length || 0) >= 32 &&
-    (e.DISPATCH_CODEX?.length || 0) >= 32 && e.DISPATCH_GROK !== e.DISPATCH_CODEX;
+    !!e.GROK_HANDOFF_WEBHOOK_SECRET?.trim() && !e.DISPATCH_GROK &&
+    (e.DISPATCH_CODEX?.length || 0) >= 32;
+}
+
+const digest = (token:string) => createHash("sha256").update(token).digest("hex");
+
+// Only the webhook receives the grant. Memory IDs are public to other clients.
+// Take/finish still enforce the atomic state transition and delivery checks.
+export async function reviewKey(owner:string, token:string) {
+  if (!reviewEnabled(owner) || !/^nxr_[a-f0-9]{64}$/.test(token)) return;
+  const [row] = await sql<{ticket:string}>(`select s.ticket from review_steps s
+    join grok_handoff_dispatches d on d.memory_id=s.ticket and d.user_id=s.owner_id
+    where s.owner_id=$1 and s.grant_hash=$2 and d.status='sent'
+      and s.state in ('open','used','final','blocked')
+      and s.created>now()-interval '15 minutes'`,[owner,digest(token)]);
+  if (row) return "review:"+row.ticket;
 }
 
 type Step = {brief_id:string; step:number};
@@ -22,6 +36,7 @@ const tags = "handoff,for-grok,review";
 export async function sendStep(owner:string, step:Step, outcome?:Outcome) {
   if (!reviewEnabled(owner)) return false;
   const ticket = randomUUID();
+  const token = "nxr_" + randomBytes(32).toString("hex");
   const final = step.step === 3 || outcome?.status === "failed";
   const body = [
     "NEXUS review " + step.step + "/3 | Brief id:" + step.brief_id,
@@ -33,8 +48,8 @@ export async function sendStep(owner:string, step:Step, outcome?:Outcome) {
   ].join("\n");
   // Guard against double-clicks. The envelope and its authority are committed together.
   const rows = await sql(`with issued as (
-    insert into review_steps(owner_id,brief_id,step,ticket,state)
-    select $1,$2,$3,$4,$5 from active_memories m
+    insert into review_steps(owner_id,brief_id,step,ticket,state,grant_hash)
+    select $1,$2,$3,$4,$5,$8 from active_memories m
     where m.user_id=$1 and m.id=$2 and lower(m.project)='nexus'
       and ($3::integer=0 or exists(select 1 from review_steps prev
         where prev.owner_id=m.user_id and prev.brief_id=m.id and prev.step=$3::integer-1
@@ -45,10 +60,10 @@ export async function sendStep(owner:string, step:Step, outcome?:Outcome) {
     on conflict do nothing returning ticket)
     insert into memory_notes(id,user_id,kind,project,source,tags,body)
     select ticket,$1,'fact','nexus','dispatcher',$6,$7 from issued returning id`,
-    [owner,step.brief_id,step.step,ticket,outcome?.status==="failed"?"blocked":final?"final":"open",tags,body]);
+    [owner,step.brief_id,step.step,ticket,outcome?.status==="failed"?"blocked":final?"final":"open",tags,body,digest(token)]);
   if (!rows.length) return false;
   const handoff = await dispatchGrokHandoff({memoryId:ticket,userId:owner,
-    project:"nexus",tags,source:"dispatcher",body});
+    project:"nexus",tags,source:"dispatcher",body}, token);
   return {id:ticket,handoff};
 }
 
@@ -58,7 +73,7 @@ export async function takeStep(owner:string, key:string, prompt:string, online:b
   const [job] = await sql<{id:string;state:string}>(`with taken as (
     update review_steps s set state='used'
     where owner_id=$1 and ticket=$2 and state='open' and step<3
-      and created>now()-interval '24 hours'
+      and created>now()-interval '15 minutes'
       and exists(select 1 from active_memories where id=s.brief_id and user_id=$1)
       and exists(select 1 from active_memories m join grok_handoff_dispatches d on d.memory_id=m.id
         where m.id=s.ticket and m.user_id=$1 and d.user_id=$1 and d.status='sent')
@@ -76,7 +91,7 @@ export async function takeStep(owner:string, key:string, prompt:string, online:b
 export async function finishStep(owner:string,key:string,status:string,summary:string) {
   const [note] = await sql(`with closed as (
     update review_steps set state='closed' where owner_id=$1 and ticket=$2 and (state in ('open','final') or (state='blocked' and $4='blocked'))
-      and created>now()-interval '24 hours'
+      and created>now()-interval '15 minutes'
       and exists(select 1 from grok_handoff_dispatches d join active_memories m on m.id=d.memory_id where d.memory_id=ticket and d.user_id=$1 and d.status='sent')
     returning brief_id)
     insert into memory_notes(id,user_id,kind,project,source,tags,body)
