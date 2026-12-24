@@ -1503,7 +1503,7 @@ describe("nexus", { concurrency: 1 }, () => {
       }),
     );
     const tools = ((await listed.json()) as { result: { tools: { name: string }[] } }).result.tools.map((tool) => tool.name);
-    assert.deepEqual(tools, ["search_memory", "get_project_context", "save_memory", "list_recent_decisions", "get_memory", "complete_handoff"]);
+    assert.deepEqual(tools, ["search_memory", "get_project_context", "save_memory", "list_recent_decisions", "get_memory", "complete_handoff", "get_connection_id"]);
 
     const found = await handleMcp(
       new Request("http://localhost/mcp", {
@@ -1558,6 +1558,16 @@ describe("nexus", { concurrency: 1 }, () => {
     assert.equal(denied.status, 401);
     assert.match(denied.headers.get("www-authenticate") ?? "", /resource_metadata=/);
 
+    const identify = async (token:string) => {
+      const res = await handleMcp(new Request("http://localhost/mcp", {
+        method:"POST",headers:{authorization:"Bearer "+token},
+        body:JSON.stringify({jsonrpc:"2.0",id:1,method:"tools/call",params:{name:"get_connection_id"}})
+      }));
+      if (res.status===401) return null;
+      return JSON.parse((await res.json()).result.content[0].text).connection_id;
+    };
+    const connection = await identify(tokens.access_token);
+    assert.match(connection,/^oauth:[A-Za-z0-9_-]{24}$/);
     const refreshed = await tokenEndpoint(
       new Request("http://localhost/token", {
         method: "POST",
@@ -1566,6 +1576,8 @@ describe("nexus", { concurrency: 1 }, () => {
       }),
     );
     assert.equal(refreshed.status, 200);
+    assert.equal(await identify(tokens.access_token),null);
+    assert.equal(await identify((await refreshed.json()).access_token),connection);
   });
 
   test("legacy chat routes are gone, query reset tokens are ignored, and duplicate signup stays generic", async () => {

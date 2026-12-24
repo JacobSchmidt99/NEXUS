@@ -234,12 +234,12 @@ function pkceOk(verifier: string, challenge: string): boolean {
   return left.length === right.length && timingSafeEqual(left, right);
 }
 
-async function mintTokens(userId: string, clientId: string, scope: string): Promise<Record<string, unknown>> {
+async function mintTokens(userId: string, clientId: string, scope: string, connectionId?: string): Promise<Record<string, unknown>> {
   const access = `nxa_${randomBytes(24).toString("base64url")}`;
   const refresh = scope.includes("offline_access") ? `nxf_${randomBytes(24).toString("base64url")}` : null;
   await sql(
-    "insert into oauth_tokens (id, user_id, client_id, access_hash, refresh_hash, scope, expires_at) values ($1, $2, $3, $4, $5, $6, now() + interval '1 hour')",
-    [newId(), userId, clientId, hash(access), refresh ? hash(refresh) : null, scope],
+    "insert into oauth_tokens (id, user_id, client_id, access_hash, refresh_hash, scope, expires_at, connection_id) values ($1, $2, $3, $4, $5, $6, now() + interval '1 hour', $7)",
+    [newId(), userId, clientId, hash(access), refresh ? hash(refresh) : null, scope, connectionId ?? null],
   );
   return {
     access_token: access,
@@ -276,12 +276,12 @@ export async function tokenEndpoint(req: Request): Promise<Response> {
       const refresh = typeof body.refresh_token === "string" ? body.refresh_token : "";
       const clientId = typeof body.client_id === "string" ? body.client_id : "";
       const rows = await sql<{ id: string; user_id: string; client_id: string; scope: string }>(
-        "update oauth_tokens set revoked_at = now() where refresh_hash = $1 and client_id = $2 and revoked_at is null returning id, user_id, client_id, scope",
+        "update oauth_tokens set revoked_at = now() where refresh_hash = $1 and client_id = $2 and revoked_at is null returning coalesce(connection_id,id) as id, user_id, client_id, scope",
         [hash(refresh), clientId],
       );
       const row = rows[0];
       if (!row) return json(400, { error: "invalid_grant" });
-      return json(200, await mintTokens(row.user_id, row.client_id, row.scope));
+      return json(200, await mintTokens(row.user_id, row.client_id, row.scope, row.id));
     }
     return json(400, { error: "unsupported_grant_type" });
   } catch {
@@ -291,13 +291,14 @@ export async function tokenEndpoint(req: Request): Promise<Response> {
   }
 }
 
-export async function accountForAccessToken(token: string): Promise<string | null> {
+export async function identityForAccessToken(token: string) {
   if (!token.startsWith("nxa_") || token.length < 20) return null;
-  const rows = await sql<{ user_id: string }>(
-    "update oauth_tokens set last_used_at = now() where access_hash = $1 and revoked_at is null and expires_at > now() returning user_id",
+  const rows = await sql<{ user_id: string; connection_id: string }>(
+    "update oauth_tokens set last_used_at = now() where access_hash = $1 and revoked_at is null and expires_at > now() returning user_id, coalesce(connection_id,id) as connection_id",
     [hash(token)],
   );
-  return rows[0]?.user_id ?? null;
+  const row = rows[0];
+  return row ? {userId: row.user_id, connectionId: "oauth:" + row.connection_id} : null;
 }
 
 export { CODE_TTL_MS, REFRESH_TTL_MS };

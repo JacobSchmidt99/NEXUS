@@ -116,7 +116,10 @@ function Sky({owner}:{owner:string}){
     active?new Set(sky.groups.get(active)):q?new Set(matches):null,[sky,focus,point,active,q,matches]);
   useEffect(()=>{if(tag&&!sky.groups.has(tag))setTag('')},[tag,sky]);
   const entries=useMemo(()=>handoffs(data),[data]);
-  const waiting=entries.some(e=>e.status==='Waiting on you'||e.status==='Awaiting approval'||e.status==='Check delivery');
+  const summaries=useMemo(()=>notes.filter(n=>n.source==='grok-bot'&&
+    tags(n.tags).some(k=>k==='review-done'||k==='review-blocked')),[notes]);
+  const waiting=useMemo(()=>entries.some(e=>['Waiting on you','Awaiting approval','Check delivery'].includes(e.status))||
+    summaries.some(n=>tags(n.tags).includes('review-blocked')&&!tags(n.tags).includes('handoff-completed')),[entries,summaries]);
   const orbits:Orbit[]=[];
   const people=agents.map(a=>{
     const paused=data?.paused.includes(a);
@@ -163,7 +166,7 @@ function Sky({owner}:{owner:string}){
       const res=await fetch('/api/sky',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({owner,action,...params})});
       const result=await res.json();
       if(!res.ok){say(result.error||'Change failed.');return}
-      if(action==='trash'||action==='send')closeCard();
+      if(action==='trash'||action==='send'||action==='review')closeCard();
       if(action==='trash' && previous.current){
         const updated={...previous.current,notes:previous.current.notes.filter(n=>n.id!==params.id)};
         previous.current=updated;setData(updated);
@@ -239,7 +242,13 @@ function Sky({owner}:{owner:string}){
       </>}
       {panel==='Handoffs'&&<>
         <p>Queued notes are available to the recipient in NEXUS. A tag alone does not confirm delivery.</p>
-        {!entries.length&&<p>No handoffs yet.</p>}
+        {summaries.filter((n,i)=>i<5||(tags(n.tags).includes('review-blocked')&&!tags(n.tags).includes('handoff-completed'))).map(n=>
+          <article key={n.id}><strong>{tags(n.tags).includes('review-blocked')?'Review blocked':'Review finished'}</strong>
+            <small>{age(n.created)}</small><p>{n.preview.slice(0,190)}</p>
+            <a href={'/brain?note='+encodeURIComponent(n.id)}>Read summary</a>
+            {tags(n.tags).includes('review-blocked')&&!tags(n.tags).includes('handoff-completed')&&
+              <button disabled={busy} onClick={()=>act('answered',{id:n.id},'Acknowledged')}>Acknowledge</button>}</article>)}
+        {!summaries.length&&!entries.length&&<p>No active handoffs.</p>}
         {entries.map(e=><article key={e.id+e.to} className={e.status==='Waiting on you'?'sk-wait':''}>
           <strong>{label(e.from)} → {names[e.to]}</strong><small>{e.status} · {age(e.created)}</small>
           <p>{e.preview.slice(0,190)}</p>
@@ -267,7 +276,14 @@ function Sky({owner}:{owner:string}){
           <button className="sk-red" onClick={()=>setMenu('trash')}>Delete</button></>:
         menu==='send'?<>
           {author(point.n.source)!=='grok'&&<span>Choosing Grok can notify it immediately when its webhook is enabled.</span>}
-          {agents.filter(a=>a!=='codex'&&a!==author(point.n.source)).map(a=><button key={a} disabled={busy}
+          {data?.reviewEnabled&&point.n.project==='nexus'&&<>
+            <span>One review per brief. Up to three read-only Codex runs use your allowance.</span>
+            <button disabled={busy||!data.online||!data.live||data.paused.includes('grok')||data.paused.includes('codex')}
+              onClick={()=>act('review',{id:point.n.id},'Check Handoffs for delivery')}>
+              {data.online?'Start Grok + Codex review':'Review offline · ask ChatGPT manually'}
+            </button>
+          </>}
+          {agents.filter(a=>a!=='codex' &&a!==author(point.n.source)).map(a=><button key={a} disabled={busy}
           onClick={()=>act('send',{agent:a,id:point.n.id},'Queued for '+names[a])}>{names[a]}</button>)}<button onClick={()=>setMenu('')}>Back</button></>:
         <><span>Move this memory to Trash for all agents? You have 30 days to restore it.</span><button onClick={()=>setMenu('')}>Keep it</button>
           <button className="sk-red" disabled={busy} onClick={()=>act('trash',{id:point.n.id},'Moved to Trash · Restore in Memories')}>Delete</button></>}

@@ -10,11 +10,11 @@ const keys = {
   codex: "x".repeat(40),
   grok: "g".repeat(40),
 };
-async function call(role: keyof typeof keys, name: string, args: object = {}) {
+async function call(role: keyof typeof keys, name: string, args: object = {}, token: string = keys[role]) {
   const response = await handleDispatch(
     new Request("https://example.invalid/api/dispatch/mcp", {
       method: "POST",
-      headers: { authorization: "Bearer " + keys[role] },
+      headers: { authorization: "Bearer " + token },
       body: JSON.stringify({
         jsonrpc: "2.0",
         id: 1,
@@ -23,6 +23,7 @@ async function call(role: keyof typeof keys, name: string, args: object = {}) {
       }),
     }),
   );
+  if (response.status === 401) throw Error("Unauthorized");
   const data = await response.json();
   if (data.error) throw Error(data.error.message);
   return JSON.parse(data.result.content[0].text);
@@ -307,4 +308,224 @@ test('specific topics divide a broad group without changing memberships',async()
     anchors.add(p.ax);
   }
   assert.equal(anchors.size,10);
+});
+
+test("bounded Grok reviews use one owner brief and a fresh key per round",async t=>{
+  assert.ok(!process.env.DATABASE_URL && !process.env.CURSOR_APP_ID);
+  const {skyAction}=await import("./sky");
+  const oldFetch=global.fetch;
+  const settings:Record<string,string>={
+    GROK_REVIEW_CONNECTION_ID:"",DISPATCH_OWNER_ID:"loop", DISPATCH_LIVE:"yes", DISPATCH_ROUTES:"grok>codex-review",
+    GROK_HANDOFF_OWNER_ID:"loop", GROK_HANDOFF_WEBHOOK_SECRET:"mock-only",
+    GROK_HANDOFF_WEBHOOK_URL:"https://example.invalid/hook",GROK_HANDOFF_PAUSED:"no",
+    ...Object.fromEntries(Object.entries(keys).map(([k,v])=>["DISPATCH_"+k.toUpperCase(),v]))
+  };
+  const original={...process.env};
+  Object.assign(process.env,settings);
+  t.after(async()=>{
+    global.fetch=oldFetch;
+    for(const k of Object.keys(settings)){
+      if(original[k]===undefined)delete process.env[k];else process.env[k]=original[k];
+    }
+    await resetLocalDb();
+  });
+  delete process.env.DISPATCH_GROK;
+  const sent:string[]=[];
+
+  let response=200;
+  global.fetch=async(url,init)=>{
+    assert.equal(url,settings.GROK_HANDOFF_WEBHOOK_URL);
+    const data=JSON.parse(String(init?.body));
+    assert.deepEqual(Object.keys(data).sort(),["memory_id","project_id"]);
+    assert.equal(data.project_id,"nexus");
+    sent.push(data.memory_id);
+    return new Response("",{status:response});
+  };
+  await sql("insert into users(id,email,password_hash) values('loop','loop@example.invalid','unused'),('other','other@example.invalid','unused')");
+  await sql(`insert into memory_notes(id,user_id,body,project) values
+    ('brief0001','loop','Review module','nexus'),('brief0002','loop','Second','nexus'),
+    ('brief0003','loop','Third','nexus'),('brief0004','loop','Fourth','nexus'),
+    ('brief0005','loop','Fifth','nexus'),('another01','other','Other','nexus')`);
+  const start=(id:string)=>skyAction('loop',{action:'review',id});
+  const current=()=> 'review:'+sent.at(-1);
+  const {handleMcp}=await import('./mcp');
+  const {createMcpToken,revokeMcpToken}=await import('./brain');
+  const grok=await createMcpToken('loop','Grok');
+  const twin=await createMcpToken('loop','Grok');
+  const other=await createMcpToken('other','Grok');
+  async function relay(name:string,args:object={},token=grok.token) {
+    const res=await handleMcp(new Request('https://example.invalid/mcp',{
+      method:'POST',headers:{authorization:'Bearer '+token},
+      body:JSON.stringify({jsonrpc:'2.0',id:1,method:name==='list'?'tools/list':'tools/call',params:{name,arguments:args}})
+    }));
+    if(res.status===401)throw Error('Unauthorized');
+    const data=await res.json();
+    if(data.error)throw Error(data.error.message);
+    return name==='list'?data.result.tools.map((t:{name:string})=>t.name):JSON.parse(data.result.content[0].text);
+  }
+  assert.equal(await start('brief0001'),false);
+  assert.deepEqual(await relay('get_connection_id'),{connection_id:'mcp:'+grok.id});
+  process.env.GROK_REVIEW_CONNECTION_ID='mcp:'+grok.id;
+  assert.ok((await relay('list')).includes('create_task'));
+  assert.ok(!(await relay('list',{},twin.token)).includes('finish_review'));
+  const ask=(key=current(),prompt='Check the project')=>relay('create_task',{key,project:'nexus',agent:'codex',prompt});
+  const finish=(key=current())=>relay('finish_review',{key,status:'done',summary:'Reviewed, no changes needed.'});
+  await call('codex','claim_task');
+  assert.equal(await start('another01'),false);
+  assert.equal(await skyAction('other',{action:'review',id:'brief0001'}),false);
+  await assert.rejects(ask('made-up'),/unavailable/);
+  await assert.rejects(call('codex','finish_review',{}),/Forbidden/);
+  await Promise.all([start('brief0001'),start('brief0001')]);
+  assert.equal(sent.length,1);
+  const first=current();
+  const request={key:first,agent:'codex',project:'nexus',prompt:'Check the project'};
+  await assert.rejects(call('grok','create_task',request),/Unauthorized/);
+  await assert.rejects(call('grok','create_task',request,'nxr_'+'0'.repeat(64)),/Unauthorized/);
+  await assert.rejects(relay('claim_task',{}),/Unknown tool/);
+  await assert.rejects(ask('review:'+'a'.repeat(36)),/unavailable/);
+  for(const token of [twin.token,other.token]){
+    await assert.rejects(relay('create_task',request,token),/Unknown tool/);
+    await assert.rejects(relay('finish_review',{key:first,status:'done',summary:'fake'},token),/Unknown tool/);
+  }
+  await assert.rejects(relay('create_task',{...request,connection_id:'mcp:'+grok.id}),/Invalid/);
+  process.env.GROK_REVIEW_CONNECTION_ID='mcp:'+twin.id;
+  await assert.rejects(relay('create_task',request,twin.token),/unavailable/);
+  process.env.GROK_REVIEW_CONNECTION_ID='mcp:'+grok.id;
+  process.env.DISPATCH_GROK=keys.grok;
+  await assert.rejects(call('grok','create_task',request),/Unauthorized/);
+  await assert.rejects(ask(),/Unknown tool/);
+  delete process.env.DISPATCH_GROK;
+  for(let round=1;round<=3;round++){
+    const [a,b]=await Promise.all([ask(),ask()]);
+    assert.equal(a.id,b.id);
+    assert.equal(a.state,'queued');
+    const job=await call('codex','claim_task');
+    assert.equal(job.id,a.id);
+    const result={id:job.id,run:job.run,status:'completed',result:'private output for-grok'};
+    assert.equal((await call('codex','submit_result',result)).delivery,'sent');
+    await call('codex','submit_result',result);
+    assert.equal(sent.length,round+1);
+    const [packet]=await sql<{body:string}>('select body from memory_notes where id=$1',[sent.at(-1)]);
+    assert.ok(!packet.body.includes('private output'));
+    assert.ok(packet.body.includes(current()));
+  }
+  await assert.rejects(ask(),/Invalid/);
+  await assert.rejects(ask(first,'change'),/Invalid/);
+  assert.equal((await finish()).state,'done');
+  await assert.rejects(finish(),/unavailable/);
+  assert.equal(sent.length,4);
+  assert.equal((await sql("select id from dispatch_jobs")).length,3);
+  await sql("delete from dispatch_limits where bucket='grok-draft'");
+  await start('brief0002');
+  assert.equal((await finish()).state,'done');
+  await assert.rejects(ask(),/unavailable/);
+  await start('brief0003');
+  await ask();
+  const job=await call('codex','claim_task');
+  await call('codex','submit_result',{id:job.id,run:job.run,status:'failed',result:'read error'});
+  await assert.rejects(ask(),/Invalid/);
+  await assert.rejects(finish(),/closed/);
+  const summary=await relay('finish_review',{key:current(),status:'blocked',summary:'Read error'});
+  assert.equal(summary.state,'blocked');
+  assert.equal(await call('codex','claim_task'),null);
+  await sql("insert into sky_pauses values('loop','grok')");
+  assert.equal(await start('brief0004'),false);
+  await sql("delete from sky_pauses where user_id='loop'");
+  await start('brief0004');
+  await sql("update dispatch_control set seen=now()-interval '10 minutes'");
+  assert.equal((await ask()).state,'manual');
+  assert.equal(await call('codex','claim_task'),null);
+  response=503;
+  const failed=await start('brief0005');
+  assert.ok(typeof failed==='object' && 'handoff' in failed && failed.handoff?.status==='uncertain');
+  await assert.rejects(ask(),/unavailable/);
+
+  response=200;
+  await sql("delete from dispatch_limits where bucket='grok-draft'");
+  await sql("delete from grok_handoff_budget where user_id='loop'");
+  await sql("insert into memory_notes(id,user_id,body,project) values ('brief0006','loop','Six','nexus'),('brief0007','loop','Seven','nexus')");
+  await start('brief0006');
+  const queued=await ask();
+  process.env.DISPATCH_ROUTES='';
+  assert.equal(await call('codex','claim_task'),null);
+  assert.equal(await start('brief0007'),false);
+  process.env.DISPATCH_ROUTES=settings.DISPATCH_ROUTES;
+  const run=await call('codex','claim_task');
+  assert.equal(run.id,queued.id);
+  const before=sent.length;
+  await call('owner','cancel_task',{id:run.id});
+  await call('codex','submit_result',{id:run.id,run:run.run,status:'completed',result:'Late result'});
+  assert.equal(sent.length,before);
+  assert.ok(await start('brief0007'));
+  await ask();
+  const pausedRun=await call('codex','claim_task');assert.ok(pausedRun);
+  await call('owner','pause_dispatcher',{mode:'on'});
+  await call('codex','submit_result',{id:pausedRun.id,run:pausedRun.run,status:'completed',result:'While paused'});
+  assert.equal(sent.length,before+1);
+
+  await call('owner','pause_dispatcher',{mode:'off'});
+  await sql("delete from dispatch_limits where bucket='grok-draft'");
+  await sql("delete from grok_handoff_budget where user_id='loop'");
+  await sql(`insert into memory_notes(id,user_id,body,project) values
+    ('brief0008','loop','Eight','nexus'),('brief0009','loop','Nine','nexus'),
+    ('brief0010','loop','Ten','nexus'),('brief0011','loop','Eleven','nexus')`);
+  assert.ok(await start('brief0008'));
+  await sql("update memory_notes set body='Changed' where id='brief0008'");
+  await assert.rejects(finish(),/unavailable/);
+  await assert.rejects(ask(),/unavailable/);
+
+  assert.ok(await start('brief0009'));
+  const pending=await ask();
+  await sql("update memory_notes set trashed_at=now() where id='brief0009'");
+  await sql("update memory_notes set trashed_at=null where id='brief0009'");
+  assert.equal(await call('codex','claim_task'),null);
+  await assert.rejects(ask(),/unavailable/);
+  assert.equal((await sql("select id from dispatch_jobs where id=$1 and state='cancelled'",[pending.id])).length,1);
+
+  assert.ok(await start('brief0010'));
+  await ask();
+  await sql("update memory_notes set body='Edited packet' where id=$1",[sent.at(-1)]);
+  assert.equal(await call('codex','claim_task'),null);
+
+  assert.ok(await start('brief0011'));
+  await sql("update memory_notes set tags='seen' where id='brief0011'");
+  await ask();
+  const active=await call('codex','claim_task');
+  assert.ok(active);
+  const count=sent.length;
+  await sql("update memory_notes set project='other' where id='brief0011'");
+  await call('codex','submit_result',{id:active.id,run:active.run,status:'completed',result:'Keep this result'});
+  assert.equal(sent.length,count);
+  assert.equal((await sql("select id from dispatch_jobs where id=$1 and state='completed'",[active.id])).length,1);
+
+  await sql("insert into memory_notes(id,user_id,body,project) values ('brief0012','loop','Twelve','nexus')");
+  assert.ok(await start('brief0012'));
+  await ask();
+  const late=await call('codex','claim_task');
+  assert.ok(late);
+  await sql("update review_steps set created=now()-interval '25 hours' where brief_id='brief0012'");
+  await call('codex','submit_result',{id:late.id,run:late.run,status:'completed',result:'Expired review'});
+  assert.equal(sent.length,count+1);
+  await sql("insert into memory_notes(id,user_id,body,project) values ('brief0013','loop','Thirteen','nexus')");
+  assert.ok(await start('brief0013'));
+  await assert.rejects(relay('create_task',{...request,key:current()},twin.token),/Unknown tool/);
+  await sql("update review_steps set created=now()-interval '16 minutes' where brief_id='brief0013'");
+  await assert.rejects(ask(),/unavailable/);
+  await assert.rejects(finish(),/unavailable/);
+
+  await sql("delete from dispatch_limits where bucket='grok-draft'");
+  await sql("insert into memory_notes(id,user_id,body,project) values ('brief0014','loop','Fourteen','nexus')");
+  assert.ok(await start('brief0014'));
+  const race=await Promise.allSettled([ask(),finish()]);
+  assert.equal(race.filter(r=>r.status==='fulfilled').length,1);
+  assert.equal((await sql("select id from dispatch_jobs where request_key=$1",[current()])).length+
+    (await sql("select id from memory_notes where body like 'Review done | Brief id:brief0014%'")).length,1);
+  await sql("delete from grok_handoff_budget where user_id='loop'");
+  await sql("insert into memory_notes(id,user_id,body,project) values ('brief0015','loop','Fifteen','nexus'),('brief0016','loop','Sixteen','nexus')");
+  assert.ok(await start('brief0015'));
+  assert.equal((await ask()).state,'queued');
+  await revokeMcpToken('loop',grok.id);
+  assert.equal(await call('codex','claim_task'),null);
+  await assert.rejects(relay('list'),/Unauthorized/);
+  assert.equal(await start('brief0016'),false);
 });
