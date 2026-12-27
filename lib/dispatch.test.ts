@@ -343,3 +343,52 @@ test('handoff records track sent, started, done and blocked without a second res
   assert.equal(page.handoffs.length,2);
   assert.equal((await sql("select count(*)::int as n from memory_notes where user_id='h' and tags like '%handoff-result%'"))[0].n,1);
 });
+
+test('relay posts only note IDs and skips when the GitHub token is absent',async t=>{
+  const {saveMemory}=await import('./memory');
+  const {shouldPostRelay}=await import('./relay-handoff');
+  const originalFetch=globalThis.fetch;
+  t.after(async()=>{
+    delete process.env.NEXUS_RELAY_OWNER_ID;
+    delete process.env.NEXUS_RELAY_GITHUB_TOKEN;
+    globalThis.fetch=originalFetch;
+    await resetLocalDb();
+  });
+  assert.equal(shouldPostRelay('for-chatgpt','manual','chatgpt'),true);
+  assert.equal(shouldPostRelay('for-chatgpt','chatgpt','chatgpt'),false);
+  assert.equal(shouldPostRelay('for-claude, handoff-result','manual','claude'),false);
+  await sql("insert into users(id,email,password_hash) values('owner','relay@example.test','x'),('other','relay-b@example.test','x')");
+  process.env.NEXUS_RELAY_OWNER_ID='owner';
+  const skipped=await saveMemory('owner',{content:'PING',tags:'for-chatgpt',project:'nexus'});
+  assert.ok('id' in skipped);
+  const skipRow=await sql<{relay_status:string;status:string}>(
+    "select h.relay_status,d.status from handoffs h join relay_handoff_dispatches d on d.memory_id=h.request_id where h.request_id=$1",
+    [skipped.id]);
+  assert.equal(skipRow[0]?.relay_status,'skipped');
+  assert.equal(skipRow[0]?.status,'skipped');
+  const calls:{url:string;method:string;body:string;auth:string}[]=[];
+  process.env.NEXUS_RELAY_GITHUB_TOKEN='relay-token-not-for-logs';
+  globalThis.fetch=async(input,init)=>{
+    calls.push({url:String(input),method:String(init?.method||'GET'),body:String(init?.body||''),auth:new Headers(init?.headers).get('authorization')||''});
+    return new Response('{}',{status:201});
+  };
+  const chatgpt=await saveMemory('owner',{content:'Secret request text must stay in NEXUS',tags:'for-chatgpt',project:'nexus'});
+  const claude=await saveMemory('owner',{content:'PING',tags:'for-claude',project:'nexus'});
+  assert.ok('id' in chatgpt && 'id' in claude);
+  await saveMemory('other',{content:'PING',tags:'for-chatgpt',project:'nexus'});
+  await saveMemory('owner',{content:'PING',tags:'for-chatgpt',project:'nexus',source:'chatgpt'});
+  assert.equal(calls.length,3);
+  assert.equal(calls[0].url,'https://api.github.com/repos/JacobSchmidt99/NEXUS-Relay/issues/1/comments');
+  assert.equal(calls[0].body,JSON.stringify({body:chatgpt.id}));
+  assert.equal(calls[1].url,'https://api.github.com/repos/JacobSchmidt99/NEXUS-Relay/issues/2/comments');
+  assert.equal(calls[1].body,JSON.stringify({body:claude.id}));
+  assert.equal(calls[2].url,'https://api.github.com/repos/JacobSchmidt99/NEXUS-Relay/pulls/2');
+  assert.equal(calls[2].method,'PATCH');
+  assert.equal(calls[2].body,JSON.stringify({body:claude.id}));
+  assert.ok(calls.every(call=>call.auth==='Bearer relay-token-not-for-logs'));
+  assert.ok(!JSON.stringify(calls).includes('Secret request text'));
+  const again=await saveMemory('owner',{content:'PING',tags:'for-grok',project:'nexus'});
+  assert.ok('id' in again);
+  assert.equal(calls.length,3);
+});
+

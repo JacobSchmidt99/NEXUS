@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { sql } from "./db";
 import { dispatchGrokHandoff, hasTag, tagTokens } from "./grok-handoff";
 import { markHandoffDone, trackSavedNote } from "./handoffs";
+import { dispatchRelayHandoff } from "./relay-handoff";
 
 export const MAX_NOTE = 24_000;
 export const NOTE_TOO_LONG = "Note exceeds 24,000 characters. Split into linked parts. Nothing was saved.";
@@ -138,6 +139,12 @@ export async function insertMemoryNote(input: {
       );
   if (!rows.length) return false;
   await trackSavedNote({ id: input.id, userId: input.userId, body: input.body, tags: input.tags });
+  await dispatchRelayHandoff({
+    memoryId: input.id,
+    userId: input.userId,
+    tags: input.tags,
+    source: input.source,
+  });
   const delivery = await dispatchGrokHandoff({
     body: input.body,
     memoryId: input.id,
