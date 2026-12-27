@@ -9,4 +9,4 @@ Write one decision or work item per note. Aim for 1,200 characters. Put the outc
 
 For long evidence, save numbered detail notes first with a common reference and no routing tags. Link their returned IDs from one summary. Respect the connected server's limit. The updated server accepts 24,000 characters per note. Verify saved length when using older servers.
 
-Only route an authorized request once. The exact for-grok tag can trigger a configured webhook. A label alone does not prove delivery. Mark replies handoff-result to prevent a loop. Report actual acknowledgment separately.
+Only route an authorized request once. The exact for-grok tag can trigger a configured webhook. A label alone does not prove delivery. After opening a request, save a short start note tagged handoff-start that includes id:<request>. Save the answer as its own note tagged handoff-result, or handoff-blocked if work cannot continue, and include the same id:<request>. Do not copy the full result into a second status note. Report actual acknowledgment separately.
