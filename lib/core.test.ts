@@ -103,6 +103,8 @@ describe("nexus", { concurrency: 1 }, () => {
     delete process.env.GROK_HANDOFF_OWNER_ID;
     delete process.env.GROK_HANDOFF_WEBHOOK_URL;
     delete process.env.GROK_HANDOFF_WEBHOOK_SECRET;
+    delete process.env.NEXUS_RELAY_OWNER_ID;
+    delete process.env.NEXUS_RELAY_GITHUB_TOKEN;
     resetPending();
     await resetLimits();
     globalThis.fetch = originalFetch;
