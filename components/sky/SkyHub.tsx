@@ -19,17 +19,22 @@ type Entry={id:string;from:string;to:Agent;target?:string;preview:string;status:
 function handoffs(data:Snapshot|null){
   const list:Entry[]=[];
   if(!data)return list;
+  const seen=new Set<string>();
+  for(const h of data.handoffs||[]){
+    seen.add(h.request_id+':'+h.recipient);
+    list.push({id:h.request_id,from:'manual',to:h.recipient,target:h.request_id,preview:h.preview,status:h.state,created:h.sent_at,job:false});
+  }
   for(const n of data.notes){
     const raw=tags(n.tags);
-    if(raw.includes('handoff-result'))continue;
-    for(const to of agents)if(raw.includes('for-'+to)){
-      const status=raw.includes('handoff-completed')?'Answered':n.delivery==='sent'?'Delivered':
+    if(raw.includes('handoff-result')||raw.includes('handoff-start')||raw.includes('handoff-blocked'))continue;
+    for(const to of agents)if(raw.includes('for-'+to) && !seen.has(n.id+':'+to)){
+      const status=raw.includes('handoff-completed')?'done':n.delivery==='sent'?'sent':
         n.delivery && n.delivery!=='pending'?'Waiting on you':'Queued';
       list.push({id:n.id,from:n.source,to,target:raw.includes('handoffs')?n.links[0]:n.id,preview:n.preview,status,created:n.created,job:false});
     }
   }
   for(const j of data.jobs){
-    const status=({answered:'Answered',manual:'Waiting on you',draft:'Awaiting approval',queued:'Queued',running:'Working',completed:'Answered',
+    const status=({answered:'done',manual:'Waiting on you',draft:'Awaiting approval',queued:'Queued',running:'started',completed:'done',
       uncertain:'Check delivery',expired:'Expired',stopping:'Stopping',failed:'Failed',cancelled:'Cancelled'} as Record<string,string>)[j.state]||j.state;
     list.push({id:j.id,from:j.source,to:j.agent,target:j.target,preview:j.preview,status,created:j.created,job:true});
   }
@@ -116,12 +121,12 @@ function Sky({owner}:{owner:string}){
     active?new Set(sky.groups.get(active)):q?new Set(matches):null,[sky,focus,point,active,q,matches]);
   useEffect(()=>{if(tag&&!sky.groups.has(tag))setTag('')},[tag,sky]);
   const entries=useMemo(()=>handoffs(data),[data]);
-  const waiting=entries.some(e=>e.status==='Waiting on you'||e.status==='Awaiting approval'||e.status==='Check delivery');
+  const waiting=entries.some(e=>e.status==='Waiting on you'||e.status==='Awaiting approval'||e.status==='Check delivery'||e.status==='blocked');
   const orbits:Orbit[]=[];
   const people=agents.map(a=>{
     const paused=data?.paused.includes(a);
-    const work=entries.find(e=>e.to===a&&e.status==='Working')||entries.find(e=>e.to===a&&['Waiting on you','Awaiting approval','Check delivery'].includes(e.status));
-    const status=paused?'Paused':work?work.status==='Working'?'Working':'Waiting on you':'Resting';
+    const work=entries.find(e=>e.to===a&&(e.status==='Working'||e.status==='started'))||entries.find(e=>e.to===a&&['Waiting on you','Awaiting approval','Check delivery','blocked'].includes(e.status));
+    const status=paused?'Paused':work?(work.status==='Working'||work.status==='started')?'Working':'Waiting on you':'Resting';
     if(!paused&&work?.target)orbits.push({id:work.target,color:colors[a],waiting:status!=='Working'});
     return {a,status,paused,task:!paused&&work?work.preview:status};
   });
@@ -238,13 +243,13 @@ function Sky({owner}:{owner:string}){
         <p>Pausing stops new automatic dispatches. Existing runs can finish. Grok uses its own tagged delivery route. ChatGPT can request work on configured routes. Tagged notes for ChatGPT need manual pickup.</p>
       </>}
       {panel==='Handoffs'&&<>
-        <p>Queued notes are available to the recipient in NEXUS. A tag alone does not confirm delivery.</p>
+        <p>One record per request. Start and answer notes update the same row.</p>
         {!entries.length&&<p>No handoffs yet.</p>}
-        {entries.map(e=><article key={e.id+e.to} className={e.status==='Waiting on you'?'sk-wait':''}>
-          <strong>{label(e.from)} → {names[e.to]}</strong><small>{e.status} · {age(e.created)}</small>
-          <p>{e.preview.slice(0,190)}</p>
+        {entries.map(e=><article key={e.id+e.to} className={e.status==='Waiting on you'||e.status==='blocked'?'sk-wait':''}>
+          <strong>{e.preview.slice(0,190)||e.id}</strong>
+          <small>{names[e.to]} · {e.status}</small>
           {e.status==='Waiting on you'&&<p>Ask {e.to==='codex'?'ChatGPT':names[e.to]} manually. Check for an existing reply first.</p>}
-          {(e.status==='Waiting on you'||!e.job&&e.status!=='Answered')&&<button disabled={busy} onClick={()=>act('answered',{id:e.id,job:e.job},'Marked answered')}>Mark answered</button>}
+          {(e.status==='Waiting on you'||!e.job&&e.status!=='done'&&e.status!=='Answered')&&<button disabled={busy} onClick={()=>act('answered',{id:e.id,job:e.job},'Marked answered')}>Mark answered</button>}
         </article>)}
       </>}
       {panel==='Settings'&&<>

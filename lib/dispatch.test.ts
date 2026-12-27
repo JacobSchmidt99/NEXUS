@@ -308,3 +308,38 @@ test('specific topics divide a broad group without changing memberships',async()
   }
   assert.equal(anchors.size,10);
 });
+
+test('handoff records track sent, started, done and blocked without a second result copy',async t=>{
+  const {saveMemory}=await import('./memory');
+  const {listHandoffs}=await import('./handoffs');
+  const {skyPage}=await import('./sky');
+  t.after(resetLocalDb);
+  await sql("insert into users(id,email,password_hash) values('h','h@example.test','x'),('o','o@example.test','x')");
+  const request=await saveMemory('h',{content:'Review the sky layout',tags:'for-claude',project:'nexus',source:'manual'});
+  assert.ok('id' in request);
+  let rows=await listHandoffs('h');
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].recipient,'claude');
+  assert.equal(rows[0].state,'sent');
+  assert.ok(rows[0].sent_at);
+  assert.equal((await listHandoffs('o')).length,0);
+  await saveMemory('h',{content:'Opening id:'+request.id,tags:'handoff-start',project:'nexus',source:'claude'});
+  rows=await listHandoffs('h');
+  assert.equal(rows[0].state,'started');
+  assert.ok(rows[0].started_at);
+  await saveMemory('h',{content:'Layout looks stable. id:'+request.id,tags:'handoff-result',project:'nexus',source:'claude'});
+  rows=await listHandoffs('h');
+  assert.equal(rows[0].state,'done');
+  assert.ok(rows[0].done_at);
+  const blocked=await saveMemory('h',{content:'Need a decision',tags:'for-chatgpt',project:'nexus'});
+  assert.ok('id' in blocked);
+  await saveMemory('h',{content:'NX1-layout-check-chatgpt START id:'+blocked.id,tags:'ops',project:'nexus',source:'chatgpt'});
+  await saveMemory('h',{content:'NX1-layout-check-chatgpt BLOCKED missing brief id:'+blocked.id,tags:'ops',project:'nexus',source:'chatgpt'});
+  const chat=(await listHandoffs('h')).find(row=>row.request_id===blocked.id);
+  assert.equal(chat?.state,'blocked');
+  assert.ok(chat?.blocked_at);
+  const page=await skyPage('h');
+  assert.ok('handoffs' in page);
+  assert.equal(page.handoffs.length,2);
+  assert.equal((await sql("select count(*)::int as n from memory_notes where user_id='h' and tags like '%handoff-result%'"))[0].n,1);
+});

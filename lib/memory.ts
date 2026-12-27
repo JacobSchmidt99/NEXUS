@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { sql } from "./db";
 import { dispatchGrokHandoff, hasTag, tagTokens } from "./grok-handoff";
+import { markHandoffDone, trackSavedNote } from "./handoffs";
 
 export const MAX_NOTE = 24_000;
 export const NOTE_TOO_LONG = "Note exceeds 24,000 characters. Split into linked parts. Nothing was saved.";
@@ -136,6 +137,7 @@ export async function insertMemoryNote(input: {
         [input.id, input.userId, input.body, input.kind, input.project, input.tags, input.source],
       );
   if (!rows.length) return false;
+  await trackSavedNote({ id: input.id, userId: input.userId, body: input.body, tags: input.tags });
   const delivery = await dispatchGrokHandoff({
     body: input.body,
     memoryId: input.id,
@@ -166,6 +168,7 @@ export async function completeHandoff(userId: string, id: string): Promise<Memor
      returning id, body, kind, project, tags, source, created_at::text as created_at, updated_at::text as updated_at`,
     [tags, row.id, userId],
   );
+  if (updated[0]) await markHandoffDone(userId, row.id);
   return updated[0] ?? { error: "Memory not found." };
 }
 

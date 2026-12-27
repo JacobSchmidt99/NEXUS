@@ -1,5 +1,6 @@
 import {sql} from './db';
 import {completeHandoff, getMemory, saveMemory} from './memory';
+import {listHandoffs} from './handoffs';
 
 export const agents=['claude','chatgpt','grok','codex'];
 export type Cursor = { created: string; id: string };
@@ -9,7 +10,8 @@ export async function skyPage(user: string, cursor: Cursor | null = null, versio
   const [stats] = await sql<{rev:string; total:number}>(`
     select count(*)::int as total,
       md5(coalesce(string_agg(id || ':' || updated_at::text, ',' order by id),'')
-        || coalesce((select max(updated_at)::text from grok_handoff_dispatches where user_id=$1),'')) as rev
+        || coalesce((select max(updated_at)::text from grok_handoff_dispatches where user_id=$1),'')
+        || coalesce((select max(updated_at)::text from handoffs where user_id=$1),'')) as rev
       from active_memories where user_id=$1`,[user]);
   const notes = version === stats.rev && !cursor ? null : await sql<{
     id:string; created:string;preview:string;links:string[];delivery:string|null
@@ -42,7 +44,7 @@ export async function skyPage(user: string, cursor: Cursor | null = null, versio
       ) j),'[]') as jobs,
       coalesce(c.paused,false) as blocked,coalesce(c.seen>now()-interval '180 seconds',false) as online
     from (select 1) seed left join dispatch_control c on c.owner_id=$1`,[user]);
-  return {...page,...meta,live:process.env.DISPATCH_OWNER_ID===user && process.env.DISPATCH_LIVE==='yes' && !meta.blocked};
+  return {...page,...meta,handoffs:await listHandoffs(user),live:process.env.DISPATCH_OWNER_ID===user && process.env.DISPATCH_LIVE==='yes' && !meta.blocked};
 }
 
 export async function skyAction(user:string,b:Record<string,unknown>){
