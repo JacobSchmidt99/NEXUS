@@ -6,3 +6,7 @@ node_modules
 tsconfig.tsbuildinfo
 .DS_Store
 .pglite/
+archives/
+*.nxb
+*.nxb.json
+
